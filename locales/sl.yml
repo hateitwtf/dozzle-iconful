@@ -40,6 +40,11 @@ toolbar:
   restart: Ponovni zagon
   rollout-restart: "Znova zaženi {kind}"
   rollout-restart-done: "{workload} uvaja nove pode."
+  scale-service: "Skaliraj storitev"
+  scale-replicas: "Replike"
+  scale-running: "Trenutno teče: {count}"
+  scale-done: "Skaliranje {service}, število replik: {count}."
+  scale-global: "Ta storitev teče v globalnem načinu, z eno nalogo na vsakem vozlišču, zato nima števila replik, ki bi ga lahko spremenili."
   section-containers: "Zabojniki"
   restart-all: "Ponovno zaženi vse"
   stop-all: "Ustavi vse"
@@ -94,6 +99,7 @@ log-details:
   memory-last-hour: "Zadnja ura"
   memory-lines: "Ni vrstic | 1 vrstica | {count} vrstic"
 label:
+  no-matches: "Nič se ne ujema"
   hide-sidebar: "Skrij stransko vrstico"
   show-sidebar: "Prikaži stransko vrstico"
   host-unreachable: "nedosegljiv"
@@ -171,10 +177,12 @@ label:
     empty: "Ni ujemajočih se dnevnikov"
     empty-hint: "Preiskani vsi dnevniki. Poskusite z drugim izrazom ali počistite iskanje."
 tooltip:
+  fold-repeats: "Strni te vrstice"
+  unfold-repeats: "Zabeleženo {count}-krat zapored. Kliknite za prikaz vsake vrstice."
+  filter-list: "Filtriraj seznam"
   memory-new: "Dozzle Cloud te napake v tem vsebniku še ni videl. Kliknite za prikaz v kontekstu."
   memory-new-since: "Prvič opažena v tem vsebniku: {time}. Kliknite za prikaz, kje se je začela."
   live-logs: Ti dnevniki so zamrznjeni na tem trenutku. Kliknite za spremljanje živega toka.
-  search: Iskanje zabojnikov (⌘ + k, ⌃k)
   pin-column: Pripni kot stolpec
   unpin-column: Odpni stolpec
   merge-stream: Združi s tokom
@@ -229,6 +237,8 @@ error:
       povezovanjem z API-jem. Preverite omrežno povezavo in poskusite znova.
   container-not-found: Zabojnika ni bilo mogoče najti
   container-not-found-hint: Morda je bil odstranjen ali pa njegov gostitelj ni več dosegljiv.
+  removed-logs-connect: "Povežite Dozzle Cloud, da ohranite dnevnike odstranjenih vsebnikov"
+  removed-logs-stream: "Pošiljajte dnevnike v Dozzle Cloud, da ohranite dnevnike odstranjenih vsebnikov"
   nothing-running: "Tu nič ne teče"
   nothing-running-hint: "Noben vsebnik v tem pogledu ne teče. Dnevniki se prikažejo tukaj, ko se kateri zažene."
   action-failed: Dejanje Neuspešno
@@ -267,6 +277,7 @@ button:
   live-logs: Pojdi na žive dnevnike
   logout: Odjava
   cancel: Prekliči
+  close: "Zapri"
   redirect: Preusmeritev
   retry: Poskusi znova
   login: Prijava
@@ -274,7 +285,7 @@ button:
   settings: Nastavitve
   refresh: Osveži
 placeholder:
-  search-containers: Iskanje zabojnikov (⌘ + k, ⌃k)
+  filter: "Filtriraj…"
   find-logs: Iskanje po dnevnikih ali regex
   search: Iskanje
 settings:
@@ -316,6 +327,12 @@ settings:
   soft-wrap-desc: "Dolge vrstice prelomi, namesto da se pomikajo vstran."
   highlight-errors: Označi vrstice z napakami
   highlight-errors-desc: "Barvna oznaka ravni je vedno prikazana."
+  line-style: "Slog vrstic"
+  line-style-desc: "Berljivo pri vrstici JSON najprej pokaže sporočilo, pri zahtevi pa metodo, pot, status in trajanje."
+  line-style-raw: "Surovo"
+  line-style-readable: "Berljivo"
+  fold-repeats: "Strni ponovljene vrstice"
+  fold-repeats-desc: "Zaporedne vrstice z enako vsebino so prikazane enkrat, s številom ponovitev."
   date-format: "Oblika datuma"
   time-format: "Oblika časa"
   font-size: Velikost pisave
@@ -352,6 +369,7 @@ settings:
     "12": "12-urna"
     "24": "24-urna"
   log:
+    repeat: "Preverjanje zdravja uspešno"
     preview: To je predogled dnevnikov
     warning: Dnevnik opozoril izgleda tako
     complex: To je zapleten vnos v dnevnik kot json
@@ -780,8 +798,8 @@ cloud-rail:
   metrics-live: "V živo iz tega brskalnika, zadnjih {n} min. Zgodovina v Cloud se zapolni, ko prispe statistika."
   metrics: Meritve
   alerts: Opozorila
-  hide: Skrij oblačno vrstico
-  show: Pokaži oblačno vrstico
+  hide: Skrij desno orodno vrstico
+  show: Pokaži desno orodno vrstico
   alerts-empty-here: Za to, kar gledate, se ni sprožilo nič.
   alerts-chart: Kako pogosto so se vaša pravila ujemala
   alerts-chart-scroll: Pokaži ta čas na seznamu
@@ -895,6 +913,8 @@ cloud-chat:
     draw-count: Risanje števila dnevniških vrstic
     draw-ranking: Razvrščanje vsebnikov
     draw-logs: Prikaz vrstic dnevnika
+    draw-network: Risanje omrežnega prometa skozi čas
+    draw-host: Risanje CPE in pomnilnika gostitelja
   phase:
     reading: Branje vprašanja
     reviewing: Pregled najdenega
@@ -1114,13 +1134,14 @@ setup:
   cloud:
     title: Poveži Dozzle Cloud
     subtitle: Izvedite, ko se kaj pokvari, ne da bi imeli odprt zavihek.
+    report-title: "Kaj je treba popraviti, poiskano namesto vas"
+    report-body: "Dozzle Cloud prebere vaše napake in opozorila ter vam pove, katere je vredno popraviti in kako."
     alerts-title: Opozorila v trenutku, ko se kaj pokvari
     alerts-body: "Sesutja, prekinitve zaradi OOM in porasti napak, poslani na Telegram, Discord, Slack ali e-pošto."
     chat-title: "Vprašajte s telefona, kaj se je pokvarilo"
     chat-body: "Pišite botu v Telegramu ali Discordu. Prebere vaše dnevnike in, ko so dejanja vklopljena, po vaši potrditvi ponovno zažene vsebnik."
-    updates-title: "Posodobitve, ki so preverjene"
-    updates-body: "Po vsaki samodejni posodobitvi Dozzle Cloud primerja napake s tistimi od prej in ponudi povrnitev, če se je stanje poslabšalo."
     connect: Poveži Dozzle Cloud
+    first-week: "Vaš prvi teden vključuje vsako jutro poročilo o vseh najdenih težavah, skupaj z navodili za odpravo."
     learn-more: Več o tem
     skip: "Ne zdaj"
   update:
@@ -1146,6 +1167,7 @@ setup:
     reason-unsupported: "Dozzle tukaj ne najde svojega vsebnika, zato se ne more zamenjati sam."
     reason-swarm-worker: "Dozzle teče kot storitev Swarm na delovnem vozlišču. Storitev lahko posodobi samo upravitelj, zato Dozzle zaženite na upravitelju ali ga posodobite z docker service update."
     pull-denied: "{image} ni bilo mogoče prenesti. Morda obstaja samo na tem računalniku ali register zahteva docker login."
+    cloud-hint: "Z Dozzle Cloud se vsaka posodobitev preveri glede na napake od prej, in če se je stanje poslabšalo, vam ponudi povrnitev."
   restart:
     title: Znova zaženi Dozzle
     subtitle: Spremembe so shranjene in začnejo delovati po ponovnem zagonu.
@@ -1163,6 +1185,7 @@ setup:
     done-body: Ponovni zagon ni potreben. K temu se lahko kadarkoli vrnete v nastavitvah.
     nothing-title: "Ničesar ni treba znova zagnati"
     nothing-body: "Tokrat ni bil nastavljen noben korak. Nastavitev odprite v Nastavitvah, ko boste pripravljeni."
+    cloud-later: "Dozzle Cloud je v Nastavitvah, kadar ga boste želeli. Brezplačno za en strežnik."
     done: Končano
   error:
     generic: Nekaj je šlo narobe. Poskusite znova.
@@ -1333,3 +1356,19 @@ reclaim:
   schedule-desc: "Neuporabljene slike, ustavljeni vsebniki in predpomnilnik gradnje na vseh gostiteljih. Nosilci se nikoli ne izbrišejo."
   last-run: "Zadnji zagon je sprostil {size} {when}."
   last-run-failed: "{count} gostitelja ni bilo mogoče počistiti, poglejte dnevnike. | {count} gostiteljev ni bilo mogoče počistiti, poglejte dnevnike."
+removed-container:
+  pill: "Odstranjen"
+  in-cloud: "Dnevniki shranjeni v Dozzle Cloud"
+  banner: "Dnevniki samo za branje iz Dozzle Cloud"
+  removed-at: "odstranjen {time}"
+  last-log: "zadnji dnevnik {time}"
+  exit: "izhod {code}"
+  oom: "Ustavljen zaradi OOM"
+  stopped: "Vsebnik ustavljen"
+  start-of-logs: "Začetek shranjenih dnevnikov"
+  past-retention: "Starejše vrstice so zunaj obdobja hrambe Dozzle Cloud"
+  no-logs: "Za ta vsebnik v Dozzle Cloud ni bil poslan noben dnevnik."
+  no-logs-docs: "Izbira, kaj se pošilja"
+  local-only: "{name} je bil odstranjen {time}."
+  cloud-keeps: "Dozzle Cloud hrani dnevnike odstranjenih vsebnikov."
+  load-failed: "Dnevnikov iz Dozzle Cloud ni bilo mogoče naložiti."

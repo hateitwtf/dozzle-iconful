@@ -217,7 +217,11 @@ func (s *server) StreamEvents(in *pb.StreamEventsRequest, out pb.AgentService_St
 	// store drop an event for any blip at all rather than only for a real stall
 	events := make(chan container.ContainerEvent, 64)
 
-	s.service.SubscribeEvents(container.WithSubscriberName(out.Context(), "agent-stream"), events)
+	ctx := container.WithSubscriberName(out.Context(), "agent-stream")
+	if in.GetWithoutStats() {
+		ctx = container.WithoutStats(ctx)
+	}
+	s.service.SubscribeEvents(ctx, events)
 
 	for {
 		select {
@@ -241,7 +245,9 @@ func (s *server) StreamEvents(in *pb.StreamEventsRequest, out pb.AgentService_St
 }
 
 func (s *server) StreamStats(in *pb.StreamStatsRequest, out pb.AgentService_StreamStatsServer) error {
-	stats := make(chan container.ContainerStat)
+	// buffered for the same reason as StreamEvents: the collector drops a stat for a
+	// subscriber that does not read in time
+	stats := make(chan container.ContainerStat, 64)
 
 	s.service.SubscribeStats(out.Context(), stats)
 
@@ -391,6 +397,27 @@ func (s *server) HealthLog(ctx context.Context, req *pb.HealthLogRequest) (*pb.H
 		})
 	}
 	return resp, nil
+}
+
+func (s *server) ScaleService(ctx context.Context, req *pb.ScaleServiceRequest) (_ *pb.ScaleServiceResponse, err error) {
+	defer func() { audit(ctx, fmt.Sprintf("scale service %s to %d", req.Id, req.Replicas), "", err) }()
+	if s.restrictions.DisableActions {
+		return nil, errActionsDisabled
+	}
+	scaler, ok := s.service.(container.ServiceScaler)
+	if !ok {
+		return nil, status.Error(codes.FailedPrecondition, container.ErrNotSwarmManager.Error())
+	}
+	err = scaler.ScaleService(ctx, req.Id, req.Replicas)
+	switch {
+	case errors.Is(err, container.ErrNotSwarmManager):
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, container.ErrServiceNotReplicated):
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	case err != nil:
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	return &pb.ScaleServiceResponse{}, nil
 }
 
 func (s *server) InspectNetwork(ctx context.Context, req *pb.InspectNetworkRequest) (*pb.InspectNetworkResponse, error) {

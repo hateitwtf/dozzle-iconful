@@ -16,6 +16,11 @@ toolbar:
   restart: 다시 시작
   rollout-restart: "{kind} 다시 시작"
   rollout-restart-done: "{workload}에서 새 파드를 배포하는 중입니다."
+  scale-service: "서비스 스케일 조정"
+  scale-replicas: "레플리카"
+  scale-running: "현재 실행 중: {count}"
+  scale-done: "{service}을(를) 레플리카 {count}개로 조정하는 중입니다."
+  scale-global: "이 서비스는 글로벌 모드로 모든 노드에서 태스크를 하나씩 실행하므로 변경할 레플리카 수가 없습니다."
   section-containers: "컨테이너"
   restart-all: "모두 재시작"
   stop-all: "모두 중지"
@@ -94,6 +99,7 @@ log-details:
   memory-last-hour: "지난 1시간"
   memory-lines: "줄 없음 | 1줄 | {count}줄"
 label:
+  no-matches: "일치하는 항목이 없습니다"
   hide-sidebar: "사이드바 숨기기"
   show-sidebar: "사이드바 표시"
   host-unreachable: "연결할 수 없음"
@@ -171,10 +177,12 @@ label:
   more-options: 추가 옵션
   groups: 그룹
 tooltip:
+  fold-repeats: "이 줄들 접기"
+  unfold-repeats: "연속으로 {count}번 기록됨. 클릭하면 각 줄을 표시합니다."
+  filter-list: "목록 필터"
   memory-new: "Dozzle Cloud가 이 컨테이너에서 이 오류를 본 적이 없습니다. 클릭하면 맥락 속에서 볼 수 있습니다."
   memory-new-since: "이 컨테이너에서 처음 발견: {time}. 클릭하면 처음 시작된 곳을 볼 수 있습니다."
   live-logs: 이 로그는 해당 시점에 고정되어 있습니다. 실시간 스트림을 보려면 클릭하세요.
-  search: 컨테이너 검색 (⌘ + k, ⌃k)
   pin-column: 열로 고정
   unpin-column: 열 고정 해제
   merge-stream: 스트림에 병합
@@ -220,6 +228,8 @@ error:
   logs-skipped: 숨겨진 항목 {total}개 보기
   container-not-found: 컨테이너를 찾을 수 없습니다
   container-not-found-hint: 삭제되었거나 호스트에 더 이상 연결할 수 없습니다.
+  removed-logs-connect: "Dozzle Cloud를 연결하면 제거된 컨테이너의 로그를 보관합니다"
+  removed-logs-stream: "Dozzle Cloud로 로그를 스트리밍하면 제거된 컨테이너의 로그를 보관합니다"
   nothing-running: "실행 중인 항목이 없습니다"
   nothing-running-hint: "이 보기의 컨테이너 중 실행 중인 것이 없습니다. 하나라도 시작되면 여기에 로그가 표시됩니다."
   action-failed: 작업 실패
@@ -270,11 +280,12 @@ button:
   login-with: "{provider}(으)로 계속하기"
   settings: 설정
   cancel: 취소
+  close: "닫기"
   redirect: 이동
   retry: 다시 시도
   refresh: 새로고침
 placeholder:
-  search-containers: 컨테이너 검색 (⌘ + k, ⌃k)
+  filter: "필터…"
   find-logs: 로그에서 찾기 또는 정규식
   search: 검색
 settings:
@@ -316,6 +327,12 @@ settings:
   soft-wrap-desc: "긴 줄을 옆으로 스크롤하는 대신 줄바꿈합니다."
   highlight-errors: 오류 줄 강조
   highlight-errors-desc: "색상 레벨 표시는 항상 보입니다."
+  line-style: "줄 스타일"
+  line-style-desc: "읽기 쉬움은 JSON 줄의 메시지를, 요청이면 메서드·경로·상태·소요 시간을 먼저 보여줍니다."
+  line-style-raw: "원본"
+  line-style-readable: "읽기 쉬움"
+  fold-repeats: "반복된 줄 접기"
+  fold-repeats-desc: "같은 내용이 연속된 줄을 한 번만 보여주고 횟수를 표시합니다."
   date-format: "날짜 형식"
   time-format: "시간 형식"
   font-size: 글꼴 크기
@@ -354,6 +371,7 @@ settings:
     "12": "12시간제"
     "24": "24시간제"
   log:
+    repeat: "헬스 체크 통과"
     preview: 로그 미리보기입니다
     warning: 경고 로그는 이렇게 표시됩니다
     complex: JSON 형태의 복잡한 로그 항목입니다
@@ -777,8 +795,8 @@ cloud-rail:
   metrics-live: "이 브라우저의 실시간 데이터, 최근 {n}분. 통계가 도착하면 Cloud 기록이 채워집니다."
   metrics: 메트릭
   alerts: 알림
-  hide: 클라우드 레일 숨기기
-  show: 클라우드 레일 표시
+  hide: 오른쪽 도구 모음 숨기기
+  show: 오른쪽 도구 모음 표시
   alerts-empty-here: 보고 있는 대상에서 발생한 알림이 없습니다.
   alerts-chart: 규칙이 일치한 빈도
   alerts-chart-scroll: 이 시간을 목록에서 보기
@@ -892,6 +910,8 @@ cloud-chat:
     draw-count: 로그 수 그래프 그리는 중
     draw-ranking: 컨테이너 순위 매기는 중
     draw-logs: 로그 줄 표시 중
+    draw-network: 네트워크 트래픽 추이 그래프 그리는 중
+    draw-host: 호스트 CPU와 메모리 그래프 그리는 중
   phase:
     reading: 질문 읽는 중
     reviewing: 찾은 내용 검토 중
@@ -1111,13 +1131,14 @@ setup:
   cloud:
     title: Dozzle Cloud 연결
     subtitle: 탭을 열어 두지 않아도 문제가 생기면 알 수 있습니다.
+    report-title: "고쳐야 할 문제를 대신 찾아 드립니다"
+    report-body: "Dozzle Cloud가 오류와 경고를 읽고 어떤 것을 고칠 가치가 있는지, 어떻게 고치면 되는지 알려 줍니다."
     alerts-title: 문제가 생기는 즉시 알림
     alerts-body: "크래시, OOM 종료, 오류 급증을 Telegram, Discord, Slack 또는 이메일로 보냅니다."
     chat-title: "휴대폰에서 무엇이 고장 났는지 물어보기"
     chat-body: "Telegram 또는 Discord 봇에 메시지를 보내세요. 봇이 로그를 읽고, 작업이 켜져 있으면 확인 후 컨테이너를 재시작합니다."
-    updates-title: "확인되는 업데이트"
-    updates-body: "자동 업데이트가 끝날 때마다 Dozzle Cloud가 이전과 오류를 비교하고, 오류가 늘었다면 롤백을 제안합니다."
     connect: Dozzle Cloud 연결
+    first-week: "첫 주에는 매일 아침 발견된 모든 문제와 해결 방법을 담은 보고서를 받습니다."
     learn-more: 자세히 알아보기
     skip: "나중에"
   update:
@@ -1143,6 +1164,7 @@ setup:
     reason-unsupported: "여기서는 Dozzle이 자신의 컨테이너를 찾을 수 없어 스스로 교체할 수 없습니다."
     reason-swarm-worker: "Dozzle이 워커 노드에서 Swarm 서비스로 실행 중입니다. 서비스는 매니저만 업데이트할 수 있으므로 Dozzle을 매니저에서 실행하거나 docker service update로 업데이트하세요."
     pull-denied: "{image}을(를) 가져올 수 없습니다. 이 머신에만 있는 이미지이거나 레지스트리에 docker login이 필요할 수 있습니다."
+    cloud-hint: "Dozzle Cloud를 사용하면 업데이트할 때마다 이전 오류와 비교하고, 오류가 늘었다면 롤백을 제안합니다."
   restart:
     title: Dozzle 재시작
     subtitle: 변경 사항이 저장되었으며 재시작 후 적용됩니다.
@@ -1160,6 +1182,7 @@ setup:
     done-body: 재시작이 필요한 항목이 없습니다. 언제든지 설정에서 다시 돌아올 수 있습니다.
     nothing-title: "재시작할 항목이 없습니다"
     nothing-body: "이번에는 설정한 단계가 없습니다. 준비되면 설정에서 언제든 다시 열 수 있습니다."
+    cloud-later: "Dozzle Cloud는 언제든 설정에서 사용할 수 있습니다. 서버 한 대는 무료입니다."
     done: 완료
   error:
     generic: 문제가 발생했습니다. 다시 시도하세요.
@@ -1330,3 +1353,19 @@ reclaim:
   schedule-desc: "모든 호스트의 사용하지 않는 이미지, 중지된 컨테이너, 빌드 캐시를 정리합니다. 볼륨은 삭제하지 않습니다."
   last-run: "마지막 실행에서 {when} {size}를 확보했습니다."
   last-run-failed: "호스트 {count}개를 정리하지 못했습니다. 로그를 확인하세요. | 호스트 {count}개를 정리하지 못했습니다. 로그를 확인하세요."
+removed-container:
+  pill: "제거됨"
+  in-cloud: "Dozzle Cloud에 로그 보관됨"
+  banner: "Dozzle Cloud의 읽기 전용 로그"
+  removed-at: "{time} 제거됨"
+  last-log: "마지막 로그 {time}"
+  exit: "종료 코드 {code}"
+  oom: "OOM으로 종료됨"
+  stopped: "컨테이너 중지됨"
+  start-of-logs: "저장된 로그의 시작"
+  past-retention: "이전 줄은 Dozzle Cloud 보관 기간이 지났습니다"
+  no-logs: "이 컨테이너의 로그는 Dozzle Cloud로 전송되지 않았습니다."
+  no-logs-docs: "전송할 항목 선택"
+  local-only: "{name}이(가) {time} 제거되었습니다."
+  cloud-keeps: "Dozzle Cloud는 제거된 컨테이너의 로그를 보관합니다."
+  load-failed: "Dozzle Cloud에서 로그를 불러오지 못했습니다."

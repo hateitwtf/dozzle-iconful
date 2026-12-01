@@ -19,6 +19,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/encoding/gzip"
 	"google.golang.org/grpc/keepalive"
@@ -350,7 +351,7 @@ func (c *Client) StreamStats(ctx context.Context, stats chan<- container.Contain
 }
 
 func (c *Client) StreamEvents(ctx context.Context, events chan<- container.ContainerEvent) error {
-	stream, err := c.client.StreamEvents(ctx, &pb.StreamEventsRequest{})
+	stream, err := c.client.StreamEvents(ctx, &pb.StreamEventsRequest{WithoutStats: !container.StatsWanted(ctx)})
 	if err != nil {
 		return err
 	}
@@ -525,6 +526,29 @@ func (c *Client) ListReclaimable(ctx context.Context) (container.ReclaimableItem
 		items.Volumes = append(items.Volumes, container.ReclaimableVolume{Name: v.Name, Size: v.Size, Created: v.Created.AsTime()})
 	}
 	return items, nil
+}
+
+// ScaleService maps the agent's refusals back to the container errors. An agent
+// that is unreachable, too old to know the call, or has actions disabled cannot
+// scale either, so it reads as not a manager and the caller moves on to the next host: a worker
+// with actions off must not stand between the hub and a manager.
+func (c *Client) ScaleService(ctx context.Context, id string, replicas uint64) error {
+	_, err := c.client.ScaleService(ctx, &pb.ScaleServiceRequest{Id: id, Replicas: replicas})
+	switch status.Code(err) {
+	case codes.OK:
+		return nil
+	case codes.FailedPrecondition, codes.Unimplemented:
+		return container.ErrNotSwarmManager
+	case codes.PermissionDenied:
+		return fmt.Errorf("%s: %w", status.Convert(err).Message(), container.ErrNotSwarmManager)
+	case codes.Unavailable, codes.DeadlineExceeded:
+		// A node whose agent is down or restarting must not end the search
+		// before the manager is asked.
+		return fmt.Errorf("agent unreachable: %w: %w", container.ErrNotSwarmManager, err)
+	case codes.InvalidArgument:
+		return container.ErrServiceNotReplicated
+	}
+	return err
 }
 
 // InspectNetwork returns errors.ErrUnsupported from an agent too old to know the call.
@@ -847,6 +871,11 @@ func (c *Client) Exec(ctx context.Context, containerId string, cmd []string, eve
 
 func (c *Client) Close() error {
 	return c.conn.Close()
+}
+
+// closed reports whether Close was called, after which no stream can open again.
+func (c *Client) closed() bool {
+	return c.conn.GetState() == connectivity.Shutdown
 }
 
 func (c *Client) UpdateNotificationConfig(ctx context.Context, subscriptions []types.SubscriptionConfig, dispatchers []types.DispatcherConfig) error {

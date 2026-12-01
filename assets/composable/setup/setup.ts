@@ -399,7 +399,8 @@ export function setupLoginErrorKey(e: unknown): string {
 async function request(path: string, init?: RequestInit) {
   const res = await fetch(withBase(path), {
     ...init,
-    headers: init?.body ? { "Content-Type": "application/json" } : undefined,
+    // The server takes writes only as JSON (a cross-site page cannot send that unasked), body or not.
+    headers: init?.method ? { "Content-Type": "application/json" } : undefined,
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
@@ -485,9 +486,10 @@ export function useSetup() {
   }
 
   // POST /api/update/self. The body is the same update-progress stream the
-  // container Update action reads.
+  // container Update action reads. The empty JSON body is only there so the
+  // request carries application/json, which the server requires.
   async function updateSelf() {
-    return request("/api/update/self", { method: "POST" });
+    return request("/api/update/self", { method: "POST", body: "{}" });
   }
 
   // The restart lands ~500ms after the 202, so a response right away is still the

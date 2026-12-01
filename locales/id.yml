@@ -16,6 +16,11 @@ toolbar:
   restart: Mulai ulang
   rollout-restart: "Mulai ulang {kind}"
   rollout-restart-done: "{workload} sedang meluncurkan pod baru."
+  scale-service: "Skalakan layanan"
+  scale-replicas: "Replika"
+  scale-running: "Berjalan saat ini: {count}"
+  scale-done: "{service} sedang diskalakan ke {count} replika."
+  scale-global: "Layanan ini berjalan dalam mode global, satu task di setiap node, jadi tidak ada jumlah replika yang bisa diubah."
   section-containers: "Kontainer"
   restart-all: "Mulai ulang semua"
   stop-all: "Hentikan semua"
@@ -95,6 +100,7 @@ log-details:
   memory-last-hour: "Satu jam terakhir"
   memory-lines: "Tidak ada baris | 1 baris | {count} baris"
 label:
+  no-matches: "Tidak ada yang cocok"
   hide-sidebar: "Sembunyikan bilah sisi"
   show-sidebar: "Tampilkan bilah sisi"
   host-unreachable: "tidak dapat dijangkau"
@@ -173,10 +179,12 @@ label:
   groups: Grup
 
 tooltip:
+  fold-repeats: "Lipat baris ini"
+  unfold-repeats: "Dicatat {count} kali berturut-turut. Klik untuk menampilkan setiap baris."
+  filter-list: "Filter daftar"
   memory-new: "Dozzle Cloud belum pernah melihat error ini di container ini. Klik untuk melihatnya dalam konteks."
   memory-new-since: "Pertama terlihat di container ini: {time}. Klik untuk melihat di mana error ini dimulai."
   live-logs: Log ini dibekukan pada waktu ini. Klik untuk mengikuti aliran langsung.
-  search: Cari kontainer (⌘ + k, ⌃k)
   pin-column: Sematkan sebagai kolom
   unpin-column: Lepas sematan kolom
   merge-stream: Gabungkan ke aliran
@@ -223,6 +231,8 @@ error:
   logs-skipped: Tampilkan {total} entri tersembunyi
   container-not-found: Kontainer tidak ditemukan
   container-not-found-hint: Kontainer mungkin telah dihapus, atau host-nya tidak lagi dapat dijangkau.
+  removed-logs-connect: "Hubungkan Dozzle Cloud untuk menyimpan log container yang dihapus"
+  removed-logs-stream: "Alirkan log ke Dozzle Cloud untuk menyimpan log container yang dihapus"
   nothing-running: "Tidak ada yang berjalan di sini"
   nothing-running-hint: "Tidak ada kontainer di tampilan ini yang sedang berjalan. Log akan muncul di sini begitu salah satunya dimulai."
   action-failed: Tindakan Gagal
@@ -274,12 +284,13 @@ button:
   login-with: Lanjutkan dengan {provider}
   settings: Pengaturan
   cancel: Batal
+  close: "Tutup"
   redirect: Alihkan
   retry: Coba lagi
   refresh: Muat Ulang
 
 placeholder:
-  search-containers: Cari kontainer (⌘ + k, ⌃k)
+  filter: "Filter…"
   find-logs: Cari di log atau regex
   search: Cari
 
@@ -322,6 +333,12 @@ settings:
   soft-wrap-desc: "Bungkus baris panjang alih-alih menggulir ke samping."
   highlight-errors: Sorot baris galat
   highlight-errors-desc: "Penanda level berwarna selalu ditampilkan."
+  line-style: "Gaya baris"
+  line-style-desc: "Mudah dibaca menampilkan pesan baris JSON lebih dulu, dan untuk permintaan: metode, path, status, dan durasi."
+  line-style-raw: "Mentah"
+  line-style-readable: "Mudah dibaca"
+  fold-repeats: "Lipat baris berulang"
+  fold-repeats-desc: "Baris berurutan yang isinya sama ditampilkan sekali, beserta jumlahnya."
   date-format: "Format tanggal"
   time-format: "Format waktu"
   font-size: Ukuran font
@@ -360,6 +377,7 @@ settings:
     "12": "12 jam"
     "24": "24 jam"
   log:
+    repeat: "Pemeriksaan kesehatan lolos"
     preview: Ini adalah pratinjau log
     warning: Log peringatan seperti ini
     complex: Ini adalah entri log kompleks dalam format json
@@ -787,8 +805,8 @@ cloud-rail:
   metrics-live: "Langsung dari browser ini, {n} menit terakhir. Riwayat Cloud terisi saat statistik masuk."
   metrics: Metrik
   alerts: Peringatan
-  hide: Sembunyikan bilah cloud
-  show: Tampilkan bilah cloud
+  hide: Sembunyikan bilah kanan
+  show: Tampilkan bilah kanan
   alerts-empty-here: Belum ada yang terpicu pada yang sedang Anda lihat.
   alerts-chart: Seberapa sering aturan Anda cocok
   alerts-chart-scroll: Tampilkan waktu ini di daftar
@@ -902,6 +920,8 @@ cloud-chat:
     draw-count: Menggambar jumlah log
     draw-ranking: Mengurutkan container
     draw-logs: Menampilkan baris log
+    draw-network: Menggambar lalu lintas jaringan dari waktu ke waktu
+    draw-host: Menggambar CPU dan memori host
   phase:
     reading: Membaca pertanyaan
     reviewing: Menelaah hasil yang ditemukan
@@ -1343,3 +1363,19 @@ reclaim:
   schedule-desc: "Image yang tidak dipakai, kontainer yang berhenti, dan build cache di semua host. Volume tidak pernah dihapus."
   last-run: "Proses terakhir mengosongkan {size} {when}."
   last-run-failed: "{count} host tidak bisa dibersihkan, lihat log. | {count} host tidak bisa dibersihkan, lihat log."
+removed-container:
+  pill: "Dihapus"
+  in-cloud: "Log disimpan di Dozzle Cloud"
+  banner: "Log hanya-baca dari Dozzle Cloud"
+  removed-at: "dihapus {time}"
+  last-log: "log terakhir {time}"
+  exit: "exit {code}"
+  oom: "Dihentikan karena OOM"
+  stopped: "Container berhenti"
+  start-of-logs: "Awal log yang tersimpan"
+  past-retention: "Baris yang lebih lama sudah melewati masa simpan Dozzle Cloud"
+  no-logs: "Tidak ada log yang dikirim ke Dozzle Cloud untuk container ini."
+  no-logs-docs: "Memilih apa yang dikirim"
+  local-only: "{name} dihapus {time}."
+  cloud-keeps: "Dozzle Cloud menyimpan log container yang sudah dihapus."
+  load-failed: "Gagal memuat log dari Dozzle Cloud."

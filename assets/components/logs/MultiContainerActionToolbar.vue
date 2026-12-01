@@ -10,19 +10,19 @@
       <li>
         <a @click="showSearch = true">
           <mdi:magnify /> {{ $t("toolbar.search") }}
-          <KeyShortcut char="f" />
+          <KeyShortcut char="f" :modifiers="['mod']" />
         </a>
       </li>
       <li>
         <a @click="clear()">
           <octicon:trash-24 /> {{ $t("toolbar.clear") }}
-          <KeyShortcut char="l" :modifiers="['shift', 'meta']" />
+          <KeyShortcut char="l" :modifiers="['shift', 'mod']" />
         </a>
       </li>
       <li v-if="canAnalyze">
         <a @click="openAnalytics()">
           <ph:file-sql /> {{ $t("analytics.title") }}
-          <KeyShortcut char="s" :modifiers="[]" />
+          <KeyShortcut char="s" />
         </a>
       </li>
 
@@ -52,8 +52,10 @@
 
       <LogExportRows :containers :name />
 
-      <template v-if="workload || bulkRows.length">
-        <li class="section">{{ workload ? $t("toolbar.section-workload") : $t("toolbar.section-containers") }}</li>
+      <template v-if="workload || scalable || bulkRows.length">
+        <li class="section">
+          {{ workload || scalable ? $t("toolbar.section-workload") : $t("toolbar.section-containers") }}
+        </li>
         <li v-for="plan in bulkRows" :key="plan.action">
           <button @click="pending = plan" :disabled="!!running">
             <span v-if="running === plan.action" class="loading loading-spinner loading-xs"></span>
@@ -67,11 +69,18 @@
             {{ $t("toolbar.rollout-restart", { kind: workload.kind }) }}
           </button>
         </li>
+        <li v-if="scalable">
+          <button @click="scaleDialog?.open()" data-testid="scale-service">
+            <carbon:arrows-vertical />
+            {{ $t("toolbar.scale-service") }}
+          </button>
+        </li>
       </template>
     </ul>
   </Popover>
 
   <!-- Outside the hover menu, which closes on pointer leave and would take the dialog with it. -->
+  <ScaleServiceDialog v-if="scalable" ref="scaleDialog" :service="scalable.service" :global="scalable.global" />
   <dialog ref="confirm" class="modal max-md:modal-bottom" @close="pending = undefined">
     <div v-if="pending" class="modal-box flex w-full max-w-md flex-col p-0">
       <div class="flex flex-col gap-1 px-6 pt-6">
@@ -107,7 +116,9 @@
 </template>
 
 <script lang="ts" setup>
+import type { Shortcut } from "@/composable/ui/keys";
 import type { K8sWorkload } from "@/composable/containers/rolloutRestart";
+import type { Service } from "@/models/Stack";
 import type { BulkAction, BulkPlan } from "@/composable/containers/bulkContainerActions";
 import type { Component } from "vue";
 import CarbonRestart from "~icons/carbon/restart";
@@ -124,9 +135,12 @@ const { showSearch } = useSearchFilter();
 const emit = defineEmits<{ clear: [] }>();
 const clear = () => emit("clear");
 
-// A k8s workload adds a rollout restart; every other merged view leaves it unset.
-const { name, workload } = defineProps<{ name?: string; workload?: K8sWorkload }>();
+// A k8s workload adds a rollout restart and a replicated swarm service a scale;
+// every other merged view leaves both unset.
+const { name, workload, service } = defineProps<{ name?: string; workload?: K8sWorkload; service?: Service }>();
 const { restarting, rolloutRestart } = useRolloutRestart();
+const scalable = computed(() => scalableService(service));
+const scaleDialog = useTemplateRef("scaleDialog");
 
 const { showHostname, showContainerName, containers, hasComplexLogs } = useLoggingContext();
 
@@ -150,7 +164,7 @@ if (isViewContextOwner()) {
             icon: MdiChartBoxOutline,
             title: t("command-palette.open-analytics"),
             keywords: "analytics sql query table duckdb",
-            shortcut: ["S"],
+            shortcut: { key: "s" } satisfies Shortcut,
             perform: openAnalytics,
           },
         ]
@@ -161,7 +175,7 @@ if (isViewContextOwner()) {
       icon: MdiNotificationClearAll,
       title: t("command-palette.clear-logs"),
       keywords: "clear empty reset logs",
-      shortcut: [modKey(), "⇧", "L"],
+      shortcut: { key: "l", modifiers: ["shift", "mod"] } satisfies Shortcut,
       perform: clear,
     },
   ]);

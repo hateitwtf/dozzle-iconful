@@ -5,9 +5,10 @@
        parent; everything inside is relative so one component works at any scale. -->
   <div class="container-icon relative inline-flex shrink-0" :data-status="status" :title="status">
     <template v-if="src">
+      <!-- Decorative: the container name sits beside it, so alt text would only be read twice. -->
       <img
         :src="src"
-        :alt="alt"
+        alt=""
         class="size-full object-contain"
         :class="{ 'opacity-40 grayscale': !isRunning }"
         loading="lazy"
@@ -16,6 +17,7 @@
       <cil:check-circle v-if="health === 'healthy'" class="status-badge" />
       <mdi:alert-circle v-else-if="health === 'unhealthy'" class="status-badge" />
       <cil:media-pause v-else-if="state === 'paused'" class="status-badge" />
+      <mdi:delete-outline v-else-if="state === 'deleted'" class="status-badge" />
       <span v-else class="status-badge status-dot"></span>
     </template>
 
@@ -24,6 +26,7 @@
       <cil:check-circle v-if="health === 'healthy'" class="size-full" />
       <mdi:alert-circle v-else-if="health === 'unhealthy'" class="size-full" />
       <cil:media-pause v-else-if="state === 'paused'" class="size-full" />
+      <mdi:delete-outline v-else-if="state === 'deleted'" class="size-full" />
       <mdi:circle-medium v-else class="size-full" />
     </template>
   </div>
@@ -43,8 +46,6 @@ const { isDark } = useResolvedTheme();
 
 const status = computed(() => health ?? state);
 const isRunning = computed(() => state === "running" || state === "restarting");
-// A data URI is not a name anyone wants read aloud.
-const alt = computed(() => (slug && isDataIcon(slug) ? "" : slug));
 const src = computed(() => (showAppIcons.value ? iconUrl(slug, isDark.value) : undefined));
 </script>
 

@@ -16,6 +16,11 @@ toolbar:
   restart: Restart
   rollout-restart: "Riavvia {kind}"
   rollout-restart-done: "{workload} sta distribuendo nuovi pod."
+  scale-service: "Scala servizio"
+  scale-replicas: "Repliche"
+  scale-running: "In esecuzione: {count}"
+  scale-done: "{service} viene scalato a {count} replica. | {service} viene scalato a {count} repliche."
+  scale-global: "Questo servizio è in modalità globale, con un task su ogni nodo, quindi non ha un numero di repliche da modificare."
   section-containers: "Container"
   restart-all: "Riavvia tutti"
   stop-all: "Arresta tutti"
@@ -94,6 +99,7 @@ log-details:
   memory-last-hour: "Ultima ora"
   memory-lines: "Nessuna riga | 1 riga | {count} righe"
 label:
+  no-matches: "Nessuna corrispondenza"
   hide-sidebar: "Nascondi la barra laterale"
   show-sidebar: "Mostra la barra laterale"
   host-unreachable: "non raggiungibile"
@@ -171,10 +177,12 @@ label:
   more-options: Altre opzioni
   groups: Gruppi
 tooltip:
+  fold-repeats: "Raggruppa queste righe"
+  unfold-repeats: "Registrata {count} volte di seguito. Fai clic per mostrare ogni riga."
+  filter-list: "Filtra elenco"
   memory-new: "Dozzle Cloud non ha mai visto questo errore in questo container. Fai clic per vederlo nel contesto."
   memory-new-since: "Visto per la prima volta in questo container: {time}. Fai clic per vedere dove è iniziato."
   live-logs: Questi log sono congelati a questo istante. Fai clic per seguire lo streaming in tempo reale.
-  search: Ricerca container (⌘ + k, ⌃k)
   pin-column: Blocca come colonna
   unpin-column: Sblocca colonna
   merge-stream: Unisci al flusso
@@ -220,6 +228,8 @@ error:
   logs-skipped: Mostra {total} voci nascoste
   container-not-found: Container non trovato
   container-not-found-hint: Potrebbe essere stato rimosso, oppure il suo host non è più raggiungibile.
+  removed-logs-connect: "Collega Dozzle Cloud per conservare i log dei container rimossi"
+  removed-logs-stream: "Invia i log a Dozzle Cloud per conservare quelli dei container rimossi"
   nothing-running: "Qui non è in esecuzione nulla"
   nothing-running-hint: "Nessuno dei container di questa vista è in esecuzione. I log appariranno qui appena uno si avvia."
   action-failed: Azione Fallita
@@ -268,11 +278,12 @@ button:
   login-with: Continua con {provider}
   settings: Impostazioni
   cancel: Annulla
+  close: "Chiudi"
   redirect: Reindirizza
   retry: Riprova
   refresh: Aggiorna
 placeholder:
-  search-containers: Ricerca container (⌘ + k, ⌃k)
+  filter: "Filtra…"
   find-logs: Cerca nei log o regex
   search: Cerca
 settings:
@@ -314,6 +325,12 @@ settings:
   soft-wrap-desc: "Manda a capo le righe lunghe invece di scorrere di lato."
   highlight-errors: Evidenzia le righe di errore
   highlight-errors-desc: "L'indicatore colorato del livello è sempre visibile."
+  line-style: "Stile delle righe"
+  line-style-desc: "Leggibile mostra prima il messaggio di una riga JSON e, per una richiesta, metodo, percorso, stato e durata."
+  line-style-raw: "Grezzo"
+  line-style-readable: "Leggibile"
+  fold-repeats: "Raggruppa righe ripetute"
+  fold-repeats-desc: "Le righe consecutive uguali vengono mostrate una volta, con il numero di ripetizioni."
   date-format: "Formato data"
   time-format: "Formato ora"
   font-size: Dimensione carattere
@@ -352,6 +369,7 @@ settings:
     "12": "12 ore"
     "24": "24 ore"
   log:
+    repeat: "Controllo di salute superato"
     preview: Questa è un'anteprima dei log
     warning: Un log di avviso appare così
     complex: Questa è un log complesso in formato json
@@ -775,8 +793,8 @@ cloud-rail:
   metrics-live: "In diretta da questo browser, ultimi {n} min. La cronologia Cloud si riempie man mano che arrivano le statistiche."
   metrics: Metriche
   alerts: Avvisi
-  hide: Nascondi la barra cloud
-  show: Mostra la barra cloud
+  hide: Nascondi la barra a destra
+  show: Mostra la barra a destra
   alerts-empty-here: Non è scattato nulla su ciò che stai guardando.
   alerts-chart: Quante volte le tue regole hanno trovato corrispondenze
   alerts-chart-scroll: Mostra questo momento nell'elenco
@@ -890,6 +908,8 @@ cloud-chat:
     draw-count: Grafico del conteggio dei log
     draw-ranking: Classifica dei container
     draw-logs: Visualizzazione delle righe di log
+    draw-network: Grafico del traffico di rete nel tempo
+    draw-host: "Grafico di CPU e memoria dell'host"
   phase:
     reading: Lettura della domanda
     reviewing: Analisi di quanto trovato
@@ -1109,13 +1129,14 @@ setup:
   cloud:
     title: Collega Dozzle Cloud
     subtitle: Sappi quando qualcosa si rompe senza tenere una scheda aperta.
+    report-title: "Cosa va sistemato, trovato per te"
+    report-body: "Dozzle Cloud legge i tuoi errori e avvisi e ti dice quali vale la pena sistemare, e come."
     alerts-title: Avvisi nel momento in cui qualcosa si rompe
     alerts-body: "Crash, terminazioni OOM e picchi di errori, inviati su Telegram, Discord, Slack o via email."
     chat-title: "Chiedi cosa si è rotto dal telefono"
     chat-body: "Scrivi al bot Telegram o Discord. Legge i tuoi log e, con le azioni attive, riavvia un container dopo la tua conferma."
-    updates-title: "Aggiornamenti verificati"
-    updates-body: "Dopo ogni aggiornamento automatico, Dozzle Cloud confronta gli errori con quelli di prima e propone il rollback se sono aumentati."
     connect: Collega Dozzle Cloud
+    first-week: "La tua prima settimana include un report ogni mattina su ogni problema trovato, con come risolverlo."
     learn-more: Scopri di più
     skip: "Non ora"
   update:
@@ -1141,6 +1162,7 @@ setup:
     reason-unsupported: "Dozzle non trova qui il proprio container, quindi non può sostituirsi da solo."
     reason-swarm-worker: "Dozzle è in esecuzione come servizio Swarm su un nodo worker. Solo un manager può aggiornare il servizio: esegui Dozzle su un manager oppure aggiornalo con docker service update."
     pull-denied: "Impossibile scaricare {image}. Potrebbe esistere solo su questa macchina, oppure il registry richiede docker login."
+    cloud-hint: "Con Dozzle Cloud, ogni aggiornamento viene confrontato con gli errori di prima, e ti viene proposto il rollback se sono aumentati."
   restart:
     title: Riavvia Dozzle
     subtitle: Queste modifiche sono salvate e funzioneranno dopo un riavvio.
@@ -1158,6 +1180,7 @@ setup:
     done-body: Non serve alcun riavvio. Puoi tornare qui dalle Impostazioni in qualsiasi momento.
     nothing-title: "Niente da riavviare"
     nothing-body: "Questa volta non è stato configurato nessun passaggio. Apri la configurazione dalle Impostazioni quando vuoi."
+    cloud-later: "Dozzle Cloud è nelle Impostazioni quando vuoi. Gratis per un server."
     done: Fatto
   error:
     generic: Qualcosa è andato storto. Riprova.
@@ -1328,3 +1351,19 @@ reclaim:
   schedule-desc: "Immagini inutilizzate, container fermati e cache di build su tutti gli host. I volumi non vengono mai eliminati."
   last-run: "L'ultima esecuzione ha liberato {size} {when}."
   last-run-failed: "{count} host non è stato pulito, vedi i log. | {count} host non sono stati puliti, vedi i log."
+removed-container:
+  pill: "Rimosso"
+  in-cloud: "Log conservati in Dozzle Cloud"
+  banner: "Log di sola lettura da Dozzle Cloud"
+  removed-at: "rimosso {time}"
+  last-log: "ultimo log {time}"
+  exit: "uscita {code}"
+  oom: "Terminato per OOM"
+  stopped: "Container arrestato"
+  start-of-logs: "Inizio dei log conservati"
+  past-retention: "Le righe più vecchie superano la conservazione di Dozzle Cloud"
+  no-logs: "Nessun log è stato inviato a Dozzle Cloud per questo container."
+  no-logs-docs: "Scegliere cosa inviare"
+  local-only: "{name} è stato rimosso {time}."
+  cloud-keeps: "Dozzle Cloud conserva i log dei container rimossi."
+  load-failed: "Impossibile caricare i log da Dozzle Cloud."

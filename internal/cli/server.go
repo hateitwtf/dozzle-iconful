@@ -131,6 +131,13 @@ func (c ServerCmd) Run(args Args, certs embed.FS) error {
 		hostService = clusterService
 	}
 
+	// The sidebar and a removed container's page name what was removed lately.
+	if follower, ok := hostService.(interface {
+		FollowRemovals(context.Context, *container.RemovedRecords)
+	}); ok {
+		follower.FollowRemovals(ctx, container.Removed)
+	}
+
 	// Create cloud tool client — does nothing until Notify() is called
 	apiKeyFunc := func() string {
 		if cc := hostService.CloudConfig(); cc != nil {
@@ -164,7 +171,7 @@ func (c ServerCmd) Run(args Args, certs embed.FS) error {
 	// In swarm mode, peer broadcasts of cloud config should kick this
 	// replica's cloud client too, so every replica holds its own connection.
 	if mhs, ok := hostService.(*hostservice.MultiHostService); ok {
-		mhs.SetCloudNotifyFunc(cloudClient.Notify)
+		mhs.SetCloudNotifyFunc(cloudClient.Refresh)
 	}
 
 	// If cloud is already configured at startup, start the client immediately
@@ -187,11 +194,11 @@ func (c ServerCmd) Run(args Args, certs embed.FS) error {
 		GetContainerMetrics: cloudClient.GetContainerMetrics,
 		GetHostMetrics:      cloudClient.GetHostMetrics,
 
-		Chat: func(ctx context.Context, message string, view cloud.ViewContext, userRef string, principal cloud.Principal, emit func(cloud.ChatEvent)) error {
+		Chat: func(ctx context.Context, message string, view cloud.ViewContext, userRef string, newThread bool, principal cloud.Principal, emit func(cloud.ChatEvent)) error {
 			// C10: credentials come from a resolver rather than the stored key.
 			// It always answers with the instance key today. When a user can
 			// attach a personal key, this is the only line that changes.
-			return cloudClient.Chat(ctx, message, view, userRef, principal, apiKeyFunc, emit)
+			return cloudClient.Chat(ctx, message, view, userRef, newThread, principal, apiKeyFunc, emit)
 		},
 	})
 	go srv.RunUsageBeacon(ctx)
@@ -411,7 +418,7 @@ func createServer(args Args, content fs.FS, freshInstall bool, hostService web.H
 			UpdateContainers:    lockedValue(args.Locked.UpdateContainers, args.UpdateContainers),
 			AutoPruneMode:       lockedValue(args.Locked.AutoCleanup, args.AutoCleanup),
 			AutoPruneTime:       lockedValue(args.Locked.AutoCleanupTime, args.AutoCleanupTime),
-			StartedAt:           web.SetupWindowStart(time.Now(), freshInstall),
+			StartedAt:           web.SetupWindowStart(time.Now(), freshInstall && provider == web.NONE),
 			EnvAgents:           args.EnvAgents,
 			CustomCert:          CustomCert(args.CertPath, args.KeyPath),
 		},

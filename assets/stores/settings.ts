@@ -14,13 +14,20 @@ export type Settings = {
   dateLocale: "auto" | "en-US" | "en-GB" | "de-DE" | "en-CA";
   softWrap: boolean;
   collapseNav: boolean;
-  collapseCloudRail: boolean;
+  // Was collapseCloudRail. Renamed when the rail became the app's nav, so a strip
+  // someone hid when it only held cloud panels does not now hide settings and logout.
+  collapseRail: boolean;
   automaticRedirect: "instant" | "delayed" | "none";
   locale: string;
   groupContainers: "always" | "at-least-2" | "never";
   showImageUpdateAlert: boolean;
   showAppIcons: boolean;
   highlightErrors: boolean;
+  // "raw" keeps each line's own field order; "readable" leads a structured line with
+  // its message (and, for a request, method, path, status and duration).
+  lineStyle: "raw" | "readable";
+  // Lines in a row that say the same thing show once, with how many times.
+  foldRepeats: boolean;
   terminalFontSize: number;
   // dashboard table columns the user switched off; the name column cannot be
   hiddenColumns: string[];
@@ -40,13 +47,15 @@ export const DEFAULT_SETTINGS: Settings = {
   dateLocale: "auto",
   softWrap: true,
   collapseNav: false,
-  collapseCloudRail: false,
+  collapseRail: false,
   automaticRedirect: "delayed",
   locale: "",
   groupContainers: "at-least-2",
   showImageUpdateAlert: false,
   showAppIcons: true,
   highlightErrors: true,
+  lineStyle: "raw",
+  foldRepeats: false,
   terminalFontSize: 13,
   // Stored as what is hidden, so a column added later shows up unless it is listed here.
   hiddenColumns: ["uptime", "diskio"],
@@ -65,7 +74,7 @@ if (settings.value.automaticRedirect === true) {
 
 export const {
   collapseNav,
-  collapseCloudRail,
+  collapseRail,
   compact,
   softWrap,
   hourStyle,
@@ -84,7 +93,9 @@ export const {
   groupContainers,
   showAppIcons,
   highlightErrors,
+  lineStyle,
+  foldRepeats,
   terminalFontSize,
   hiddenColumns,
   movingAverage,
-} = toRefs(settings.value);
+} = toRefs<Settings>(settings);

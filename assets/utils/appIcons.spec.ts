@@ -42,6 +42,15 @@ describe("iconSlugForImage", () => {
     ["wangqiru/ttrss", "tinytinyrss"],
     ["ghcr.io/tt-rss/tt-rss:latest", "tinytinyrss"],
     ["ghcr.io/tt-rss/tt-rss-web-nginx:latest", "tinytinyrss"],
+    ["alpine:3.24.4", "alpine-linux"],
+    ["archlinux:latest", "arch-linux"],
+    ["archlinux/archlinux:base-devel", "arch-linux"],
+    ["artixlinux/artixlinux:base-openrc", "artix-linux"],
+    ["ghcr.io/getarcaneapp/manager:latest", "arcane"],
+    ["moby/buildkit:nightly-rootless", "docker"],
+    ["ghcr.io/fluxerapp/fluxer-unfurl:latest", "fluxer"],
+    ["ghcr.io/fluxerapp/fluxer-app-proxy-self-hosted:latest", "fluxer"],
+    ["rtorrent", "rutorrent"],
   ])("resolves %s", (image, slug) => {
     expect(iconSlugForImage(image)).toBe(slug);
   });

@@ -133,11 +133,16 @@
               <span v-else class="break-all whitespace-pre-wrap" v-html="highlight(hit.message, committedQuery)"></span>
             </div>
             <div class="flex items-center gap-3">
-              <button v-if="isLive(hit)" type="button" class="btn btn-primary btn-sm" @click="openContainer(hit)">
+              <!-- A removed container opens too: its page reads the lines back from Cloud. -->
+              <button type="button" class="btn btn-primary btn-sm" @click="openContainer(hit)">
                 <material-symbols:eye-tracking class="size-4" />
                 {{ $t("action.see-in-context") }}
               </button>
-              <span v-else :title="$t('cloud-search.container-removed')" class="status-pill status-pill-neutral">
+              <span
+                v-if="!isLive(hit)"
+                :title="$t('cloud-search.container-removed')"
+                class="status-pill status-pill-neutral"
+              >
                 {{ $t("cloud-search.container-removed-pill") }}
               </span>
               <span class="text-base-content/40 font-mono text-xs">{{ hit.containerId.slice(0, 12) }}</span>
@@ -176,6 +181,7 @@
 import { useCloudConfig } from "@/composable/cloud/cloudConfig";
 import { useCloudLogSearch, type CloudLogHit } from "@/composable/cloud/cloudLogSearch";
 import { messageKeyOf } from "@/composable/logs/similarSearch";
+import { formatDuration } from "@/utils/readable";
 
 const route = useRoute();
 const { jumpTo } = useLogJump();
@@ -193,8 +199,7 @@ const cloudSearch = useCloudLogSearch(committedQuery, regex);
 const hits = computed<CloudLogHit[]>(() => cloudSearch.results.value);
 
 // Look up containers in the live store so we can mark hits whose containers
-// have been removed (or never existed for this Dozzle instance) as
-// non-clickable. Reactive — if a container is removed mid-session, the
+// have been removed (or never existed for this Dozzle instance). Reactive — if a container is removed mid-session, the
 // corresponding row updates instantly.
 const containerStore = useContainerStore();
 const liveIds = computed(() => new Set(Object.keys(containerStore.allContainersById)));
@@ -284,10 +289,6 @@ const windowSince = computed(() =>
 );
 const windowSinceExact = computed(() => windowStartDate.value?.toLocaleString());
 
-function formatDuration(ms: number): string {
-  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
-}
-
 function levelDotClass(level: string): string {
   switch (level) {
     case "error":
@@ -325,21 +326,21 @@ function levelPillClass(level: string): string {
   }
 }
 
-// Safe with v-html: escapeHtml runs first, then <mark> tags are added against
-// a regex anchored on the (already-escaped) needle. Don't drop the escape
-// thinking it's redundant — the message comes from indexed log content.
+// Safe with v-html: the raw message is split on the needle and every piece is
+// escaped before <mark> tags go around the matches. Matching the raw text (not the
+// escaped HTML) keeps a query like "39" from landing inside "&#39;".
 function highlight(message: string, q: string): string {
   if (!q) return escapeHtml(message);
   const pattern = q.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-  const re = new RegExp(`(${pattern})`, "gi");
-  return escapeHtml(message).replace(re, '<mark class="bg-warning text-warning-content rounded px-0.5">$1</mark>');
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(
-    /[&<>"']/g,
-    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string,
-  );
+  // The capture group puts the matches at the odd indexes.
+  return message
+    .split(new RegExp(`(${pattern})`, "gi"))
+    .map((part, i) =>
+      i % 2
+        ? `<mark class="bg-warning text-warning-content rounded px-0.5">${escapeHtml(part)}</mark>`
+        : escapeHtml(part),
+    )
+    .join("");
 }
 
 // Parsed once per hit, not once per render of every row.

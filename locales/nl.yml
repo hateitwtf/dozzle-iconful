@@ -16,6 +16,11 @@ toolbar:
   restart: Herstarten
   rollout-restart: "{kind} herstarten"
   rollout-restart-done: "{workload} rolt nieuwe pods uit."
+  scale-service: "Service schalen"
+  scale-replicas: "Replica's"
+  scale-running: "Nu actief: {count}"
+  scale-done: "{service} wordt geschaald naar {count} replica. | {service} wordt geschaald naar {count} replica's."
+  scale-global: "Deze service draait in globale modus, met één task op elke node, en heeft dus geen aantal replica's om te wijzigen."
   section-containers: "Containers"
   restart-all: "Alles herstarten"
   stop-all: "Alles stoppen"
@@ -94,6 +99,7 @@ log-details:
   memory-last-hour: "Afgelopen uur"
   memory-lines: "Geen regels | 1 regel | {count} regels"
 label:
+  no-matches: "Niets gevonden"
   hide-sidebar: "Zijbalk verbergen"
   show-sidebar: "Zijbalk tonen"
   host-unreachable: "onbereikbaar"
@@ -171,10 +177,12 @@ label:
   more-options: Meer opties
   groups: Groepen
 tooltip:
+  fold-repeats: "Deze regels samenvouwen"
+  unfold-repeats: "{count} keer achter elkaar gelogd. Klik om elke regel te tonen."
+  filter-list: "Lijst filteren"
   memory-new: "Dozzle Cloud heeft deze fout nog niet eerder op deze container gezien. Klik om hem in context te zien."
   memory-new-since: "Voor het eerst gezien op deze container: {time}. Klik om te zien waar hij begon."
   live-logs: Deze logs zijn bevroren op dit tijdstip. Klik om de live stream te volgen.
-  search: Zoek containers (⌘ + k, ⌃k)
   pin-column: Vastzetten als kolom
   unpin-column: Kolom losmaken
   merge-stream: Samenvoegen met stream
@@ -220,6 +228,8 @@ error:
   logs-skipped: Toon {total} verborgen items
   container-not-found: Container niet gevonden
   container-not-found-hint: Mogelijk is hij verwijderd, of is de host niet meer bereikbaar.
+  removed-logs-connect: "Verbind Dozzle Cloud om logs van verwijderde containers te bewaren"
+  removed-logs-stream: "Stream logs naar Dozzle Cloud om logs van verwijderde containers te bewaren"
   nothing-running: "Hier draait niets"
   nothing-running-hint: "Geen van de containers in deze weergave draait. Logs verschijnen hier zodra er een start."
   action-failed: Actie Mislukt
@@ -269,11 +279,12 @@ button:
   login-with: Doorgaan met {provider}
   settings: Instellingen
   cancel: Annuleren
+  close: "Sluiten"
   redirect: Doorsturen
   retry: Opnieuw proberen
   refresh: Vernieuwen
 placeholder:
-  search-containers: Zoek containers (⌘ + k, ⌃k)
+  filter: "Filteren…"
   find-logs: Zoek in logs of regex
   search: Zoeken
 settings:
@@ -315,6 +326,12 @@ settings:
   soft-wrap-desc: "Lange regels afbreken in plaats van zijwaarts te scrollen."
   highlight-errors: Foutregels markeren
   highlight-errors-desc: "De gekleurde niveaumarkering wordt altijd getoond."
+  line-style: "Regelstijl"
+  line-style-desc: "Leesbaar toont bij een JSON-regel eerst het bericht, en bij een request de methode, het pad, de status en de duur."
+  line-style-raw: "Ruw"
+  line-style-readable: "Leesbaar"
+  fold-repeats: "Herhaalde regels samenvouwen"
+  fold-repeats-desc: "Opeenvolgende regels met dezelfde inhoud verschijnen één keer, met het aantal."
   date-format: "Datumnotatie"
   time-format: "Tijdnotatie"
   font-size: Lettergrootte
@@ -353,6 +370,7 @@ settings:
     "12": "12-uurs"
     "24": "24-uurs"
   log:
+    repeat: "Healthcheck geslaagd"
     preview: Voorbeeld van de logweergave
     warning: Een waarschuwingslog ziet er zo uit
     complex: Dit is een complexe logvermelding in JSON-formaat
@@ -776,8 +794,8 @@ cloud-rail:
   metrics-live: "Live vanuit deze browser, laatste {n} min. De Cloud-geschiedenis vult zich zodra statistieken binnenkomen."
   metrics: Metrieken
   alerts: Waarschuwingen
-  hide: Cloudbalk verbergen
-  show: Cloudbalk tonen
+  hide: Rechterbalk verbergen
+  show: Rechterbalk tonen
   alerts-empty-here: Er is niets afgegaan voor wat je bekijkt.
   alerts-chart: Hoe vaak je regels overeenkwamen
   alerts-chart-scroll: Dit tijdstip in de lijst tonen
@@ -891,6 +909,8 @@ cloud-chat:
     draw-count: Aantal logregels tekenen
     draw-ranking: Containers rangschikken
     draw-logs: Logregels tonen
+    draw-network: Netwerkverkeer tekenen
+    draw-host: CPU en geheugen van de host tekenen
   phase:
     reading: Vraag lezen
     reviewing: Resultaten doornemen
@@ -1110,13 +1130,14 @@ setup:
   cloud:
     title: Dozzle Cloud koppelen
     subtitle: Weet wanneer er iets stukgaat zonder een tabblad open te houden.
+    report-title: "Wat er gerepareerd moet worden, voor je gevonden"
+    report-body: "Dozzle Cloud leest je fouten en waarschuwingen en vertelt je welke het waard zijn om te repareren, en hoe."
     alerts-title: Meldingen zodra er iets stukgaat
     alerts-body: "Crashes, OOM-kills en foutpieken, verstuurd naar Telegram, Discord, Slack of e-mail."
     chat-title: "Vraag vanaf je telefoon wat er stuk is"
     chat-body: "Stuur de Telegram- of Discord-bot een bericht. Hij leest je logs en herstart, met acties aan, een container zodra je bevestigt."
-    updates-title: "Updates die gecontroleerd worden"
-    updates-body: "Na elke automatische update vergelijkt Dozzle Cloud de fouten met daarvoor en biedt een rollback aan als ze erger werden."
     connect: Dozzle Cloud koppelen
+    first-week: "Je eerste week krijg je elke ochtend een rapport over elk gevonden probleem, met hoe je het oplost."
     learn-more: Meer informatie
     skip: "Niet nu"
   update:
@@ -1142,6 +1163,7 @@ setup:
     reason-unsupported: "Dozzle kan hier zijn eigen container niet vinden en kan zichzelf dus niet vervangen."
     reason-swarm-worker: "Dozzle draait als Swarm-service op een worker-node. Alleen een manager kan de service bijwerken, dus draai Dozzle op een manager of werk het bij met docker service update."
     pull-denied: "{image} kon niet worden opgehaald. Misschien bestaat het alleen op deze machine, of vraagt de registry om docker login."
+    cloud-hint: "Met Dozzle Cloud wordt elke update vergeleken met de fouten van daarvoor, en krijg je de optie om terug te draaien als ze erger zijn geworden."
   restart:
     title: Dozzle herstarten
     subtitle: Deze wijzigingen zijn opgeslagen en werken na een herstart.
@@ -1159,6 +1181,7 @@ setup:
     done-body: Er is geen herstart nodig. Je kunt hier altijd terugkomen via Instellingen.
     nothing-title: "Niets om te herstarten"
     nothing-body: "Er is deze keer geen stap ingesteld. Open de installatie vanuit Instellingen wanneer je er klaar voor bent."
+    cloud-later: "Dozzle Cloud staat in Instellingen wanneer je het wilt. Gratis voor één server."
     done: Klaar
   error:
     generic: Er is iets misgegaan. Probeer het opnieuw.
@@ -1329,3 +1352,19 @@ reclaim:
   schedule-desc: "Ongebruikte images, gestopte containers en build-cache op alle hosts. Volumes worden nooit verwijderd."
   last-run: "Laatste run maakte {size} vrij, {when}."
   last-run-failed: "{count} host kon niet worden opgeruimd, zie de logs. | {count} hosts konden niet worden opgeruimd, zie de logs."
+removed-container:
+  pill: "Verwijderd"
+  in-cloud: "Logs bewaard in Dozzle Cloud"
+  banner: "Alleen-lezen logs uit Dozzle Cloud"
+  removed-at: "verwijderd {time}"
+  last-log: "laatste log {time}"
+  exit: "exit {code}"
+  oom: "Gestopt door OOM"
+  stopped: "Container gestopt"
+  start-of-logs: "Begin van de bewaarde logs"
+  past-retention: "Oudere regels vallen buiten de bewaartermijn van Dozzle Cloud"
+  no-logs: "Er zijn geen logs naar Dozzle Cloud verzonden voor deze container."
+  no-logs-docs: "Kiezen wat er wordt verzonden"
+  local-only: "{name} is {time} verwijderd."
+  cloud-keeps: "Dozzle Cloud bewaart logs van verwijderde containers."
+  load-failed: "De logs konden niet uit Dozzle Cloud worden geladen."

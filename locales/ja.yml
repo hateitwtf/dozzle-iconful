@@ -16,6 +16,11 @@ toolbar:
   restart: 再起動
   rollout-restart: "{kind} を再起動"
   rollout-restart-done: "{workload} で新しい Pod をロールアウトしています。"
+  scale-service: "サービスをスケール"
+  scale-replicas: "レプリカ数"
+  scale-running: "現在実行中: {count}"
+  scale-done: "{service} を {count} レプリカにスケールしています。"
+  scale-global: "このサービスはグローバルモードで、各ノードで 1 つのタスクを実行するため、変更できるレプリカ数はありません。"
   section-containers: "コンテナ"
   restart-all: "すべて再起動"
   stop-all: "すべて停止"
@@ -94,6 +99,7 @@ log-details:
   memory-last-hour: "過去 1 時間"
   memory-lines: "なし | 1 行 | {count} 行"
 label:
+  no-matches: "一致するものはありません"
   hide-sidebar: "サイドバーを隠す"
   show-sidebar: "サイドバーを表示"
   host-unreachable: "接続不可"
@@ -171,10 +177,12 @@ label:
   more-options: その他のオプション
   groups: グループ
 tooltip:
+  fold-repeats: "これらの行をまとめる"
+  unfold-repeats: "{count} 回連続で記録されました。クリックすると各行を表示します。"
+  filter-list: "リストをフィルタ"
   memory-new: "Dozzle Cloud は、このコンテナでこのエラーをまだ見たことがありません。クリックすると前後のログを表示します。"
   memory-new-since: "このコンテナでの初回検出: {time}。クリックすると発生箇所を表示します。"
   live-logs: このログはこの時点で固定されています。クリックするとライブストリームに戻ります。
-  search: コンテナを検索 (⌘ + k, ⌃k)
   pin-column: 列として固定
   unpin-column: 列の固定を解除
   merge-stream: ストリームに統合
@@ -220,6 +228,8 @@ error:
   logs-skipped: 非表示の {total} 件を表示
   container-not-found: コンテナが見つかりません
   container-not-found-hint: 削除されたか、ホストに接続できなくなった可能性があります。
+  removed-logs-connect: "Dozzle Cloud に接続すると、削除されたコンテナのログを保持できます"
+  removed-logs-stream: "ログを Dozzle Cloud に送信すると、削除されたコンテナのログを保持できます"
   nothing-running: "ここで実行中のものはありません"
   nothing-running-hint: "この画面のコンテナはどれも実行されていません。コンテナが起動すると、ここにログが表示されます。"
   action-failed: 操作に失敗しました
@@ -269,11 +279,12 @@ button:
   login-with: "{provider} で続行"
   settings: 設定
   cancel: キャンセル
+  close: "閉じる"
   redirect: リダイレクト
   retry: 再試行
   refresh: 再読み込み
 placeholder:
-  search-containers: コンテナを検索 (⌘ + k, ⌃k)
+  filter: "フィルタ…"
   find-logs: ログ内を検索または正規表現
   search: 検索
 cloud-rail:
@@ -284,8 +295,8 @@ cloud-rail:
   metrics-live: "このブラウザからのライブデータ（直近 {n} 分）。統計が届くにつれて Cloud の履歴が埋まります。"
   metrics: メトリクス
   alerts: アラート
-  hide: クラウドレールを隠す
-  show: クラウドレールを表示
+  hide: 右側のツールバーを隠す
+  show: 右側のツールバーを表示
   alerts-empty-here: 表示中の内容では何も発生していません。
   alerts-chart: ルールが一致した頻度
   alerts-chart-scroll: この時刻を一覧で表示
@@ -399,6 +410,8 @@ cloud-chat:
     draw-count: ログ件数をグラフ化
     draw-ranking: コンテナをランク付け
     draw-logs: ログ行を表示
+    draw-network: ネットワーク通信の推移をグラフ化
+    draw-host: ホストの CPU とメモリをグラフ化
   phase:
     reading: 質問を読んでいます
     reviewing: 見つかった内容を確認しています
@@ -551,6 +564,12 @@ settings:
   soft-wrap-desc: "長い行を横スクロールせず折り返して表示します。"
   highlight-errors: エラー行を強調表示
   highlight-errors-desc: 色付きのレベルマーカーは常に表示されます。
+  line-style: "行のスタイル"
+  line-style-desc: "読みやすい表示では、JSON 行はメッセージを先頭に、リクエストはメソッド・パス・ステータス・所要時間を先頭に表示します。"
+  line-style-raw: "そのまま"
+  line-style-readable: "読みやすい"
+  fold-repeats: "繰り返し行をまとめる"
+  fold-repeats-desc: "同じ内容が続く行を 1 行にまとめ、回数を表示します。"
   date-format: "日付形式"
   time-format: "時刻形式"
   font-size: フォントサイズ
@@ -591,6 +610,7 @@ settings:
     "12": "12 時間制"
     "24": "24 時間制"
   log:
+    repeat: "ヘルスチェック成功"
     preview: これはログのプレビューです
     warning: 警告ログはこのように表示されます
     complex: これは JSON 形式の複雑なログエントリです
@@ -1332,3 +1352,19 @@ reclaim:
   schedule-desc: "すべてのホストで、未使用のイメージ、停止中のコンテナ、ビルドキャッシュを対象にします。ボリュームは削除されません。"
   last-run: "前回の実行で {size} を解放しました ({when})。"
   last-run-failed: "{count} 台のホストをクリーンアップできませんでした。ログを確認してください。 | {count} 台のホストをクリーンアップできませんでした。ログを確認してください。"
+removed-container:
+  pill: "削除済み"
+  in-cloud: "Dozzle Cloud にログを保存済み"
+  banner: "Dozzle Cloud の読み取り専用ログ"
+  removed-at: "{time}に削除"
+  last-log: "最終ログ {time}"
+  exit: "終了コード {code}"
+  oom: "OOM で強制終了"
+  stopped: "コンテナ停止"
+  start-of-logs: "保存されたログの先頭"
+  past-retention: "これより古い行は Dozzle Cloud の保存期間を過ぎています"
+  no-logs: "このコンテナのログは Dozzle Cloud に送信されていません。"
+  no-logs-docs: "送信する内容を選ぶ"
+  local-only: "{name} は{time}に削除されました。"
+  cloud-keeps: "Dozzle Cloud は削除されたコンテナのログを保存します。"
+  load-failed: "Dozzle Cloud からログを読み込めませんでした。"

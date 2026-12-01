@@ -16,6 +16,11 @@ toolbar:
   restart: 重启
   rollout-restart: "重启 {kind}"
   rollout-restart-done: "{workload} 正在滚动部署新的 Pod。"
+  scale-service: "调整服务规模"
+  scale-replicas: "副本数"
+  scale-running: "当前运行中：{count}"
+  scale-done: "正在将 {service} 调整为 {count} 个副本。"
+  scale-global: "此服务以全局模式运行，每个节点各运行一个任务，因此没有可调整的副本数。"
   section-containers: "容器"
   restart-all: "全部重启"
   stop-all: "全部停止"
@@ -94,6 +99,7 @@ log-details:
   memory-last-hour: "过去一小时"
   memory-lines: "无 | 1 行 | {count} 行"
 label:
+  no-matches: "没有匹配项"
   hide-sidebar: "隐藏侧边栏"
   show-sidebar: "显示侧边栏"
   host-unreachable: "无法连接"
@@ -171,10 +177,12 @@ label:
   k8s-menu: Kubernetes
   group-menu: 自定义组
 tooltip:
+  fold-repeats: "折叠这些行"
+  unfold-repeats: "连续记录了 {count} 次。点击显示每一行。"
+  filter-list: "筛选列表"
   memory-new: "Dozzle Cloud 之前未在此容器中见过此错误。点击在上下文中查看。"
   memory-new-since: "首次在此容器中出现：{time}。点击查看它从哪里开始。"
   live-logs: 这些日志已冻结在该时间点。点击以查看实时日志流。
-  search: 搜索 (⌘ + k, ⌃k)
   pin-column: 固定为列
   unpin-column: 取消固定列
   merge-stream: 合并到日志流
@@ -220,6 +228,8 @@ error:
   logs-skipped: 显示 {total} 个隐藏条目
   container-not-found: 容器未找到。
   container-not-found-hint: 它可能已被删除，或其主机已无法访问。
+  removed-logs-connect: "连接 Dozzle Cloud 以保留已删除容器的日志"
+  removed-logs-stream: "将日志发送到 Dozzle Cloud 以保留已删除容器的日志"
   nothing-running: "这里没有运行中的容器"
   nothing-running-hint: "此视图中的容器都没有在运行。只要有一个启动，日志就会显示在这里。"
   action-failed: 操作失败
@@ -268,11 +278,12 @@ button:
   login-with: 使用 {provider} 继续
   settings: 设置
   cancel: 取消
+  close: "关闭"
   redirect: 重定向
   retry: 重试
   refresh: 刷新
 placeholder:
-  search-containers: 搜索容器 (⌘ + k, ⌃k)
+  filter: "筛选…"
   find-logs: 在日志中查找或正则
   search: 搜索
 settings:
@@ -314,6 +325,12 @@ settings:
   soft-wrap-desc: "长行自动换行，而不是横向滚动。"
   highlight-errors: 高亮错误行
   highlight-errors-desc: "彩色级别标记始终显示。"
+  line-style: "行样式"
+  line-style-desc: "易读模式下，JSON 行先显示消息，请求先显示方法、路径、状态和耗时。"
+  line-style-raw: "原始"
+  line-style-readable: "易读"
+  fold-repeats: "折叠重复行"
+  fold-repeats-desc: "连续内容相同的行只显示一次，并标出次数。"
   date-format: "日期格式"
   time-format: "时间格式"
   font-size: 字体大小
@@ -352,6 +369,7 @@ settings:
     "12": "12 小时制"
     "24": "24 小时制"
   log:
+    repeat: "健康检查通过"
     preview: 这是默认日志样式
     warning: 警告日志看起来像这样
     complex: 这是一个复杂的JSON格式日志
@@ -775,8 +793,8 @@ cloud-rail:
   metrics-live: "来自此浏览器的实时数据，最近 {n} 分钟。统计数据到达后，Cloud 历史会逐步补全。"
   metrics: 指标
   alerts: 告警
-  hide: 隐藏云侧栏
-  show: 显示云侧栏
+  hide: 隐藏右侧工具栏
+  show: 显示右侧工具栏
   alerts-empty-here: 当前查看的内容没有触发过告警。
   alerts-chart: 规则匹配的频率
   alerts-chart-scroll: 在列表中显示这个时间
@@ -890,6 +908,8 @@ cloud-chat:
     draw-count: 绘制日志数量
     draw-ranking: 为容器排名
     draw-logs: 显示日志行
+    draw-network: 绘制网络流量趋势
+    draw-host: 绘制主机 CPU 与内存
   phase:
     reading: 阅读问题
     reviewing: 梳理找到的内容
@@ -1109,13 +1129,14 @@ setup:
   cloud:
     title: 连接 Dozzle Cloud
     subtitle: 无需一直开着标签页，也能在出问题时第一时间知道。
+    report-title: "为你找出需要修复的问题"
+    report-body: "Dozzle Cloud 会分析你的错误和警告，告诉你哪些值得修复、以及如何修复。"
     alerts-title: 出问题时立即告警
     alerts-body: "崩溃、OOM 终止和错误激增，发送到 Telegram、Discord、Slack 或邮箱。"
     chat-title: "用手机问哪里坏了"
     chat-body: "给 Telegram 或 Discord 机器人发消息。它会读取你的日志，并在操作开启时，经你确认后重启容器。"
-    updates-title: "会被检查的更新"
-    updates-body: "每次自动更新后，Dozzle Cloud 会把错误与之前对比，如果变多就提供回滚。"
     connect: 连接 Dozzle Cloud
+    first-week: "第一周内，每天早晨你都会收到一份报告，汇总发现的每个问题及其修复方法。"
     learn-more: 了解更多
     skip: "暂不"
   update:
@@ -1141,6 +1162,7 @@ setup:
     reason-unsupported: "Dozzle 在这里找不到自己的容器，因此无法替换自身。"
     reason-swarm-worker: "Dozzle 以 Swarm 服务的形式运行在工作节点上。只有管理节点才能更新服务，请在管理节点上运行 Dozzle，或使用 docker service update 更新。"
     pull-denied: "无法拉取 {image}。它可能只存在于这台机器上，或者镜像仓库需要 docker login。"
+    cloud-hint: "使用 Dozzle Cloud 后，每次更新都会与之前的错误进行比对，如果问题变严重，会为你提供回滚。"
   restart:
     title: 重启 Dozzle
     subtitle: 这些更改已保存，重启后生效。
@@ -1158,6 +1180,7 @@ setup:
     done-body: 无需重启。你可以随时从设置中回到这里。
     nothing-title: "无需重启"
     nothing-body: "这次没有设置任何步骤。准备好后，随时可以在设置中打开向导。"
+    cloud-later: "Dozzle Cloud 随时可以在设置中找到。一台服务器免费使用。"
     done: 完成
   error:
     generic: 出错了，请重试。
@@ -1328,3 +1351,19 @@ reclaim:
   schedule-desc: "清理所有主机上未使用的镜像、已停止的容器和构建缓存。永远不会删除卷。"
   last-run: "上次运行于 {when} 释放了 {size}。"
   last-run-failed: "有 {count} 台主机无法清理，请查看日志。 | 有 {count} 台主机无法清理，请查看日志。"
+removed-container:
+  pill: "已移除"
+  in-cloud: "日志保存在 Dozzle Cloud"
+  banner: "来自 Dozzle Cloud 的只读日志"
+  removed-at: "{time}移除"
+  last-log: "最后日志 {time}"
+  exit: "退出码 {code}"
+  oom: "因 OOM 终止"
+  stopped: "容器已停止"
+  start-of-logs: "已存储日志的开头"
+  past-retention: "更早的日志已超出 Dozzle Cloud 的保留期限"
+  no-logs: "此容器没有任何日志发送到 Dozzle Cloud。"
+  no-logs-docs: "选择要发送的内容"
+  local-only: "{name} 已于{time}移除。"
+  cloud-keeps: "Dozzle Cloud 会保留已移除容器的日志。"
+  load-failed: "无法从 Dozzle Cloud 加载日志。"

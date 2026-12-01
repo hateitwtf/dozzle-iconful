@@ -251,6 +251,47 @@ func TestEventStreamReconnectStreamsContainersStartedDuringGap(t *testing.T) {
 	}
 }
 
+// A container that died while the event stream was down never sent its `die`,
+// so the reconnect's re-list has to stop its stream or it retries forever.
+func TestEventStreamReconnectStopsContainersGoneDuringGap(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	client := new(mockedClient)
+	client.On("Host").Return(container.Host{ID: "localhost"})
+	client.On("ListContainers", mock.Anything, mock.Anything).Return([]container.Container{
+		{ID: "gone", Name: "gone", State: "running"},
+	}, nil).Once()
+	client.On("ListContainers", mock.Anything, mock.Anything).Return([]container.Container{}, nil)
+	client.On("ContainerEvents", mock.Anything, mock.Anything).
+		Return(errors.New("docker went away")).
+		Once()
+	client.On("ContainerEvents", mock.Anything, mock.Anything).
+		Return(nil).
+		Run(func(args mock.Arguments) { <-args.Get(0).(context.Context).Done() })
+	stopped := make(chan struct{})
+	client.On("ContainerStats", mock.Anything, "gone", mock.Anything).
+		Return(nil).
+		Run(func(args mock.Arguments) {
+			<-args.Get(0).(context.Context).Done()
+			close(stopped)
+		}).
+		Once()
+
+	collector := fastRetries(NewStatsCollector(client, container.ContainerLabels{}))
+	go collector.Start(ctx)
+
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream of a container gone during the event gap was never stopped")
+	}
+	assert.Eventually(t, func() bool {
+		_, ok := collector.cancelers.Load("gone")
+		return !ok
+	}, time.Second, 5*time.Millisecond)
+}
+
 // running reports whether a collector is live, read under the same lock Start
 // and forceStop use.
 func running(sc *StatsCollector) bool {
@@ -347,5 +388,48 @@ func TestRestartAfterIdleStopStreamsRunningContainers(t *testing.T) {
 		assert.Equal(t, "1234", s.ID)
 	case <-time.After(5 * time.Second):
 		t.Fatal("container running before the idle stop got no stats after restart")
+	}
+}
+
+// A subscriber that never reads must cost its own stats, not every other
+// subscriber's: the collector fans out on one goroutine.
+func TestStalledSubscriberDoesNotStarveOthers(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	client := new(mockedClient)
+	client.On("ListContainers", mock.Anything, mock.Anything).Return([]container.Container{{ID: "1234", State: "running"}}, nil)
+	client.On("ContainerEvents", mock.Anything, mock.Anything).Return(nil).
+		Run(func(args mock.Arguments) { <-args.Get(0).(context.Context).Done() })
+	client.On("ContainerStats", mock.Anything, mock.Anything, mock.Anything).Return(nil).
+		Run(func(args mock.Arguments) {
+			ctx := args.Get(0).(context.Context)
+			stats := args.Get(2).(chan<- container.ContainerStat)
+			for range 3 {
+				select {
+				case stats <- container.ContainerStat{ID: "1234"}:
+				case <-ctx.Done():
+					return
+				}
+			}
+			<-ctx.Done()
+		})
+	client.On("Host").Return(container.Host{ID: "localhost"})
+
+	collector := NewStatsCollector(client, container.ContainerLabels{})
+	// Subscribers are keyed by context, so the stalled one needs its own.
+	stalledCtx, stalledCancel := context.WithCancel(ctx)
+	defer stalledCancel()
+	collector.Subscribe(stalledCtx, make(chan container.ContainerStat)) // never read
+	reader := make(chan container.ContainerStat)
+	collector.Subscribe(ctx, reader)
+	go collector.Start(ctx)
+
+	for i := range 3 {
+		select {
+		case <-reader:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("reader got %d of 3 stats behind a stalled subscriber", i)
+		}
 	}
 }

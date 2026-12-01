@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/rs/zerolog/log"
 )
 
@@ -15,6 +16,21 @@ type subscriberNameKey struct{}
 // that context instead of being threaded through every ClientService implementation.
 func WithSubscriberName(ctx context.Context, name string) context.Context {
 	return context.WithValue(ctx, subscriberNameKey{}, name)
+}
+
+type withoutStatsKey struct{}
+
+// WithoutStats marks an event subscription that never needs stats, such as one
+// that lasts the whole process: it would otherwise keep every container's stats
+// stream open for good (SubscribeEvents starts them for the UI's sake).
+func WithoutStats(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutStatsKey{}, true)
+}
+
+// StatsWanted is false for a subscription marked WithoutStats.
+func StatsWanted(ctx context.Context) bool {
+	without, _ := ctx.Value(withoutStatsKey{}).(bool)
+	return !without
 }
 
 func subscriberNameFrom(ctx context.Context) string {
@@ -144,6 +160,21 @@ func sendBounded[T any](ctx context.Context, ch chan<- T, v T, budget *fanoutBud
 	case <-budget.start():
 		return sendDropped
 	}
+}
+
+// BroadcastStat delivers stat to every stats subscriber, waiting on a stalled one
+// no longer than one shared broadcastTimeout, the same bound broadcast puts on events.
+// A dropped stat is not reported: the next tick replaces it.
+func BroadcastStat(subscribers *xsync.Map[context.Context, chan<- ContainerStat], stat ContainerStat) {
+	budget := &fanoutBudget{}
+	defer budget.stop()
+
+	subscribers.Range(func(ctx context.Context, ch chan<- ContainerStat) bool {
+		if sendBounded(ctx, ch, stat, budget) == sendCancelled {
+			subscribers.Delete(ctx)
+		}
+		return true
+	})
 }
 
 // broadcast fans an event out to every subscriber without letting any of them

@@ -245,8 +245,7 @@ func (m *MultiHostService) listLate(ctx context.Context, client container.Client
 // followClients calls subscribe for every client now, then again for each client
 // that becomes available later (an agent added from the UI, or one that was down
 // at startup), with late set. Without it, a subscriber only ever sees the hosts
-// that existed when it subscribed. Each client is handed over once, except after
-// a re-key (see below).
+// that existed when it subscribed. Each client is handed over once.
 func (m *MultiHostService) followClients(ctx context.Context, subscribe func(client container.ClientService, late bool)) {
 	// Subscribe before listing, so a host added in between is not missed.
 	hosts := make(chan container.Host, 8)
@@ -271,13 +270,9 @@ func (m *MultiHostService) followClients(ctx context.Context, subscribe func(cli
 				if !ok {
 					continue
 				}
+				// A re-keyed client is one already seen: its streams reopen on
+				// their own, so subscribing again would deliver everything twice.
 				if seen[client] {
-					// A re-key means the agent process restarted, which ended every
-					// stream this subscriber had open to it, so subscribe again. Not
-					// as late: its running containers are ones the subscriber has.
-					if host.ReplacesID != "" {
-						subscribe(client, false)
-					}
 					continue
 				}
 				seen[client] = true
@@ -390,10 +385,10 @@ func (m *MultiHostService) LocalClientServices() []container.ClientService {
 // LocalClientServices it does not filter by client type, so a caller that needs
 // the whole fleet (the cloud client) sees agents too.
 //
-// retry re-dials agents that were unreachable the last time they were tried, so
-// one that came up since joins the returned set. It costs a connection attempt
-// per still-unreachable agent, up to the configured timeout each — pass it on
-// the periodic fan-out calls, not on per-container lookups.
+// retry goes through the manager's RetryAndList. Server mode lists without
+// dialing (agents that were down rejoin through RetryFailedHosts); swarm mode
+// also looks up tasks.<service> and dials new tasks, up to the timeout — pass it
+// on the periodic fan-out calls, not on per-container lookups.
 func (m *MultiHostService) ClientServices(retry bool) []container.ClientService {
 	if !retry {
 		return m.manager.List()
@@ -461,9 +456,11 @@ func (m *MultiHostService) StartNotificationManager(ctx context.Context, imageCh
 	return nil
 }
 
-func (m *MultiHostService) saveNotificationConfig() {
-	m.persister.SaveNotifications()
+// saveNotificationConfig broadcasts even when the save fails, so agents match what this server now runs.
+func (m *MultiHostService) saveNotificationConfig() error {
+	err := m.persister.SaveNotifications()
 	m.broadcastNotificationConfig()
+	return err
 }
 
 // CloudConfig returns the current cloud config, or nil if not set.
@@ -643,8 +640,7 @@ func (h *swarmNotificationHandler) HandleNotificationConfig(subscriptions []type
 	if err := h.Manager.HandleNotificationConfig(subscriptions, dispatchers); err != nil {
 		return err
 	}
-	h.persister.SaveNotifications()
-	return nil
+	return h.persister.SaveNotifications()
 }
 
 // persister.SetCloudConfig calls applyCloudDispatcher → Manager.SetCloudDispatcher,
@@ -663,17 +659,17 @@ func (h *swarmNotificationHandler) SetCloudDispatcher(d dispatcher.Dispatcher) {
 		ExpiresAt: cd.ExpiresAt,
 	}
 	h.persister.SetCloudConfig(cc)
-	h.notify()
+	// SetCloudStreamLogs, which UpdateCloudConfig always calls next, wakes the
+	// cloud client once the hub's streaming choice is back in place.
 }
 
 // SetCloudStreamLogs applies a peer replica's log-streaming choice. Routed
 // through the persister like everything else here so disk and manager stay in
 // lockstep across replicas.
 func (h *swarmNotificationHandler) SetCloudStreamLogs(enabled *bool) {
-	if enabled == nil {
-		return
+	if enabled != nil {
+		h.persister.SetCloudStreamLogs(*enabled)
 	}
-	h.persister.SetCloudStreamLogs(*enabled)
 	h.notify()
 }
 
@@ -687,33 +683,44 @@ func (m *MultiHostService) AddSubscription(sub *notification.Subscription) error
 	if err := m.notificationManager.AddSubscription(sub); err != nil {
 		return err
 	}
-	m.saveNotificationConfig()
+	// Undo an add that never reached disk: a retried Save would otherwise leave
+	// one live duplicate rule per attempt. Agents never saw it, so no broadcast.
+	if err := m.persister.SaveNotifications(); err != nil {
+		m.notificationManager.RemoveSubscription(sub.ID)
+		return err
+	}
+	m.broadcastNotificationConfig()
 	return nil
 }
 
 // RemoveSubscription removes a subscription from local manager and broadcasts to agents
-func (m *MultiHostService) RemoveSubscription(id int) {
+func (m *MultiHostService) RemoveSubscription(id int) error {
 	m.notificationManager.RemoveSubscription(id)
-	m.saveNotificationConfig()
+	return m.saveNotificationConfig()
 }
 
 // AddDispatcher adds a dispatcher and returns its auto-generated ID
-func (m *MultiHostService) AddDispatcher(d dispatcher.Dispatcher) int {
+func (m *MultiHostService) AddDispatcher(d dispatcher.Dispatcher) (int, error) {
 	id := m.notificationManager.AddDispatcher(d)
-	m.saveNotificationConfig()
-	return id
+	// Same as AddSubscription: a retry must not leave duplicates behind.
+	if err := m.persister.SaveNotifications(); err != nil {
+		m.notificationManager.RemoveDispatcher(id)
+		return 0, err
+	}
+	m.broadcastNotificationConfig()
+	return id, nil
 }
 
 // UpdateDispatcher updates a dispatcher by ID
-func (m *MultiHostService) UpdateDispatcher(id int, d dispatcher.Dispatcher) {
+func (m *MultiHostService) UpdateDispatcher(id int, d dispatcher.Dispatcher) error {
 	m.notificationManager.UpdateDispatcher(id, d)
-	m.saveNotificationConfig()
+	return m.saveNotificationConfig()
 }
 
 // RemoveDispatcher removes a dispatcher by ID
-func (m *MultiHostService) RemoveDispatcher(id int) {
+func (m *MultiHostService) RemoveDispatcher(id int) error {
 	m.notificationManager.RemoveDispatcher(id)
-	m.saveNotificationConfig()
+	return m.saveNotificationConfig()
 }
 
 // ReplaceSubscription replaces a subscription with new data
@@ -721,8 +728,7 @@ func (m *MultiHostService) ReplaceSubscription(sub *notification.Subscription) e
 	if err := m.notificationManager.ReplaceSubscription(sub); err != nil {
 		return err
 	}
-	m.saveNotificationConfig()
-	return nil
+	return m.saveNotificationConfig()
 }
 
 // UpdateSubscription updates a subscription with the provided fields
@@ -730,8 +736,7 @@ func (m *MultiHostService) UpdateSubscription(id int, updates map[string]any) er
 	if err := m.notificationManager.UpdateSubscription(id, updates); err != nil {
 		return err
 	}
-	m.saveNotificationConfig()
-	return nil
+	return m.saveNotificationConfig()
 }
 
 // Subscriptions returns all subscriptions
@@ -828,4 +833,26 @@ func (m *MultiHostService) FetchAgentNotificationStats() map[int]types.Subscript
 	}
 
 	return aggregated
+}
+
+// FollowRemovals records every container a host removes in records until ctx ends,
+// hosts that join later included.
+func (m *MultiHostService) FollowRemovals(ctx context.Context, records *container.RemovedRecords) {
+	events := make(chan container.ContainerEvent, 64)
+	named := container.WithoutStats(container.WithSubscriberName(ctx, "removed-containers"))
+	m.followClients(ctx, func(client container.ClientService, _ bool) {
+		client.SubscribeEvents(named, events)
+	})
+	go records.Follow(ctx, events, func(host string) map[string]bool {
+		if host == "" {
+			// a host that could not be listed only costs a ghost row
+			containers, _ := m.ListAllContainers(nil)
+			return container.RunningNames(containers)
+		}
+		containers, err := m.ListContainersForHost(host, nil)
+		if err != nil {
+			return nil
+		}
+		return container.RunningNames(containers)
+	})
 }

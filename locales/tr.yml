@@ -16,6 +16,11 @@ toolbar:
   restart: Yeniden Başlat
   rollout-restart: "{kind} yeniden başlat"
   rollout-restart-done: "{workload} yeni pod'ları dağıtıyor."
+  scale-service: "Servisi ölçeklendir"
+  scale-replicas: "Replikalar"
+  scale-running: "Şu anda çalışan: {count}"
+  scale-done: "{service} {count} replikaya ölçekleniyor."
+  scale-global: "Bu servis global modda çalışıyor, her node'da bir görev var, bu yüzden değiştirilecek bir replika sayısı yok."
   section-containers: "Konteynerler"
   restart-all: "Tümünü yeniden başlat"
   stop-all: "Tümünü durdur"
@@ -94,6 +99,7 @@ log-details:
   memory-last-hour: "Son bir saat"
   memory-lines: "Satır yok | 1 satır | {count} satır"
 label:
+  no-matches: "Hiçbir şey eşleşmiyor"
   hide-sidebar: "Kenar çubuğunu gizle"
   show-sidebar: "Kenar çubuğunu göster"
   host-unreachable: "erişilemiyor"
@@ -171,10 +177,12 @@ label:
   more-options: Diğer seçenekler
   groups: Gruplar
 tooltip:
+  fold-repeats: "Bu satırları katla"
+  unfold-repeats: "Art arda {count} kez kaydedildi. Her satırı göstermek için tıklayın."
+  filter-list: "Listeyi filtrele"
   memory-new: "Dozzle Cloud bu hatayı bu container'da daha önce görmedi. Bağlamında görmek için tıklayın."
   memory-new-since: "Bu container'da ilk görülme: {time}. Nerede başladığını görmek için tıklayın."
   live-logs: Bu günlükler bu ana sabitlenmiştir. Canlı akışı izlemek için tıklayın.
-  search: Konteynerlerde ara (⌘ + k, ⌃k)
   pin-column: Sütun olarak sabitle
   unpin-column: Sütun sabitlemesini kaldır
   merge-stream: Akışa birleştir
@@ -220,6 +228,8 @@ error:
   logs-skipped: "{total} gizli girişi göster"
   container-not-found: Konteyner bulunamadı
   container-not-found-hint: Kaldırılmış olabilir ya da ana makinesine artık ulaşılamıyor.
+  removed-logs-connect: "Kaldırılan konteynerlerin loglarını saklamak için Dozzle Cloud'a bağlanın"
+  removed-logs-stream: "Kaldırılan konteynerlerin loglarını saklamak için logları Dozzle Cloud'a gönderin"
   nothing-running: "Burada çalışan bir şey yok"
   nothing-running-hint: "Bu görünümdeki konteynerlerin hiçbiri çalışmıyor. Biri başladığında loglar burada görünür."
   action-failed: İşlem Başarısız
@@ -271,11 +281,12 @@ button:
   login-with: "{provider} ile devam et"
   settings: Ayarlar
   cancel: İptal
+  close: "Kapat"
   redirect: Yönlendir
   retry: Yeniden dene
   refresh: Yenile
 placeholder:
-  search-containers: Konteynerlerde ara (⌘ + k, ⌃k)
+  filter: "Filtrele…"
   find-logs: Günlüklerde ara veya regex
   search: Ara
 settings:
@@ -317,6 +328,12 @@ settings:
   soft-wrap-desc: "Yana kaydırmak yerine uzun satırları kaydırır."
   highlight-errors: Hata satırlarını vurgula
   highlight-errors-desc: "Renkli seviye işareti her zaman gösterilir."
+  line-style: "Satır stili"
+  line-style-desc: "Okunabilir, bir JSON satırında önce mesajı, bir istekte ise yöntem, yol, durum ve süreyi gösterir."
+  line-style-raw: "Ham"
+  line-style-readable: "Okunabilir"
+  fold-repeats: "Tekrarlanan satırları katla"
+  fold-repeats-desc: "Art arda aynı şeyi söyleyen satırlar, kaç kez olduğuyla birlikte bir kez gösterilir."
   date-format: "Tarih biçimi"
   time-format: "Saat biçimi"
   font-size: Yazı boyutu
@@ -355,6 +372,7 @@ settings:
     "12": "12 saat"
     "24": "24 saat"
   log:
+    repeat: "Sağlık kontrolü geçti"
     preview: Bu, logların bir önizlemesidir
     warning: Bir uyarı logu böyle görünür
     complex: Bu, json formatında karmaşık bir log girişidir
@@ -778,8 +796,8 @@ cloud-rail:
   metrics-live: "Bu tarayıcıdan canlı, son {n} dk. Cloud geçmişi istatistikler geldikçe dolar."
   metrics: Metrikler
   alerts: Uyarılar
-  hide: Cloud çubuğunu gizle
-  show: Cloud çubuğunu göster
+  hide: Sağ araç çubuğunu gizle
+  show: Sağ araç çubuğunu göster
   alerts-empty-here: Baktığınız şey için hiçbir şey tetiklenmedi.
   alerts-chart: Kurallarınız ne sıklıkla eşleşti
   alerts-chart-scroll: Bu zamanı listede göster
@@ -893,6 +911,8 @@ cloud-chat:
     draw-count: Log sayısı çiziliyor
     draw-ranking: Container'lar sıralanıyor
     draw-logs: Log satırları gösteriliyor
+    draw-network: Ağ trafiği zamana göre çiziliyor
+    draw-host: Sunucunun CPU ve belleği çiziliyor
   phase:
     reading: Soru okunuyor
     reviewing: Bulunanlar değerlendiriliyor
@@ -1334,3 +1354,19 @@ reclaim:
   schedule-desc: "Tüm sunuculardaki kullanılmayan imajlar, durdurulmuş konteynerler ve build önbelleği. Volume'lar asla silinmez."
   last-run: "Son çalışma {when} {size} boşalttı."
   last-run-failed: "{count} sunucu temizlenemedi, loglara bakın. | {count} sunucu temizlenemedi, loglara bakın."
+removed-container:
+  pill: "Kaldırıldı"
+  in-cloud: "Günlükler Dozzle Cloud'da saklanıyor"
+  banner: "Dozzle Cloud'dan salt okunur günlükler"
+  removed-at: "{time} kaldırıldı"
+  last-log: "son günlük {time}"
+  exit: "çıkış {code}"
+  oom: "OOM nedeniyle durduruldu"
+  stopped: "Konteyner durdu"
+  start-of-logs: "Saklanan günlüklerin başı"
+  past-retention: "Daha eski satırlar Dozzle Cloud saklama süresini aştı"
+  no-logs: "Bu konteyner için Dozzle Cloud'a günlük gönderilmedi."
+  no-logs-docs: "Neyin gönderileceğini seçme"
+  local-only: "{name} {time} kaldırıldı."
+  cloud-keeps: "Dozzle Cloud kaldırılan konteynerlerin günlüklerini saklar."
+  load-failed: "Günlükler Dozzle Cloud'dan yüklenemedi."
