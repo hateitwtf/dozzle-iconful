@@ -28,6 +28,17 @@ export function formatRate(bytes: number) {
   return formatBytes(bytes, { short: true, decimals: scaled >= 100 ? 0 : 1 }) + "/s";
 }
 
+/**
+ * How far back a moment is, short enough for a chart corner: "-45s", "-4m", "-12m 30s".
+ * Unit letters only, so it reads the same in every locale.
+ */
+export function formatAgo(ms: number) {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `-${seconds}s`;
+  const rest = seconds % 60;
+  return `-${Math.floor(seconds / 60)}m${rest ? ` ${rest}s` : ""}`;
+}
+
 export function stripVersion(label: string) {
   const [name, _] = label.split(":");
   return name;
@@ -54,4 +65,14 @@ export function escapeHtml(value: string) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+/**
+ * Wraps a value spliced into a translated sentence (a container name, an image, a path)
+ * in Unicode isolates, the text form of `<bdi>`. Without them, in a right-to-left
+ * sentence a name like `api-v2` or a trailing `/` reorders with the words around it.
+ * Unlike `<bdi>` it also works inside a `title` or `placeholder`.
+ */
+export function isolate(value: string | number | undefined | null): string {
+  return value === undefined || value === null ? "" : `⁨${value}⁩`;
 }

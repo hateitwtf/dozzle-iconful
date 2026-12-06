@@ -8,7 +8,7 @@
           class="text-base-content/50 truncate font-mono text-[11px]"
           :title="
             container.imageVersion
-              ? $t('toolbar.image-version', { image: imageTag, version: container.imageVersion })
+              ? $t('toolbar.image-version', { image: isolate(imageTag), version: isolate(container.imageVersion) })
               : imageTag
           "
         >
@@ -29,13 +29,13 @@
     <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
       <template v-for="row in rows" :key="row.label">
         <span class="text-base-content/50 uppercase">{{ row.label }}</span>
-        <span class="truncate text-right font-medium" :title="row.title ?? row.value">{{ row.value }}</span>
+        <span class="truncate text-end font-medium" :title="row.title ?? row.value">{{ row.value }}</span>
       </template>
       <span class="text-base-content/50 uppercase">{{ $t("label.created") }}</span>
-      <RelativeTime :date="container.created" class="truncate text-right font-medium" />
+      <RelativeTime :date="container.created" class="truncate text-end font-medium" />
       <template v-if="uptime(container)">
         <span class="text-base-content/50 uppercase">{{ $t("label.uptime") }}</span>
-        <ContainerUptime :container="container" class="truncate text-right font-medium" />
+        <ContainerUptime :container="container" class="truncate text-end font-medium" />
       </template>
     </div>
 
@@ -58,7 +58,7 @@
           :aria-pressed="isPinnedColumn"
           @click="togglePinnedColumn()"
         >
-          <cil:columns class="size-4" />
+          <ph:columns class="size-4" />
         </button>
 
         <button
@@ -179,17 +179,7 @@ const isPinnedColumn = computed(() => pinnedStore.isPinned(container));
 const togglePinnedColumn = () =>
   isPinnedColumn.value ? pinnedStore.unPinContainer(container) : pinnedStore.pinContainer(container);
 
-// Name-based, like the sidebar's "Pinned" group and the title bar's pin.
-const pinned = computed({
-  get: () => pinnedContainers.value.has(container.name),
-  set: (value) => {
-    if (value) {
-      pinnedContainers.value.add(container.name);
-    } else {
-      pinnedContainers.value.delete(container.name);
-    }
-  },
-});
+const pinned = usePinnedContainer(() => container);
 
 const rows = computed(() => {
   const rows: { label: string; value: string; title?: string }[] = [

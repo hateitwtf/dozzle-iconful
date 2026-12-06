@@ -124,20 +124,29 @@ func (m *Manager) processStatEvents() {
 	}
 }
 
-// processStatEvent processes a single stat event and sends notifications for matching metric subscriptions
-func (m *Manager) processStatEvent(event *ContainerStatEvent) {
-	// Normalize CPU by core count so alerts report overall load (0-100%),
-	// matching the UI. Stat.CPUPercent is per-core (100% = one full core).
-	cores := event.Container.CPULimit
+// CPUCores is the core count CPU load is measured against: the container's CPU limit, or the
+// host's core count when the container has no limit, and never less than one.
+func CPUCores(cpuLimit float64, hostCPUs int) float64 {
+	cores := cpuLimit
 	if cores <= 0 {
-		cores = float64(event.Host.NCPU)
+		cores = float64(hostCPUs)
 	}
 	if cores <= 0 {
 		cores = 1
 	}
+	return cores
+}
 
+// NormalizeCPUPercent converts a per-core CPU percentage (100% = one full core) into overall
+// load (0-100%), matching the UI.
+func NormalizeCPUPercent(cpuPercent, cpuLimit float64, hostCPUs int) float64 {
+	return cpuPercent / CPUCores(cpuLimit, hostCPUs)
+}
+
+// processStatEvent processes a single stat event and sends notifications for matching metric subscriptions
+func (m *Manager) processStatEvent(event *ContainerStatEvent) {
 	notificationStat := types.NotificationStat{
-		CPUPercent:    event.Stat.CPUPercent / cores,
+		CPUPercent:    NormalizeCPUPercent(event.Stat.CPUPercent, event.Container.CPULimit, event.Host.NCPU),
 		MemoryPercent: event.Stat.MemoryPercent,
 		MemoryUsage:   event.Stat.MemoryUsage,
 		Mounts:        FromContainerMounts(event.Container),

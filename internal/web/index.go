@@ -199,7 +199,7 @@ func (h *handler) executeTemplate(w http.ResponseWriter, req *http.Request) {
 
 	// Build full config when authorized (no auth or authenticated user)
 	if h.config.Authorization.Provider == NONE || user != nil {
-		hosts := h.hostService.Hosts()
+		hosts := h.visibleHosts(req)
 		sort.Slice(hosts, func(i, j int) bool {
 			return hosts[i].Name < hosts[j].Name
 		})
@@ -213,8 +213,13 @@ func (h *handler) executeTemplate(w http.ResponseWriter, req *http.Request) {
 		config["releaseCheckMode"] = h.config.ReleaseCheckMode
 		config["imageCheckMode"] = h.config.ImageCheckMode
 		config["enableShell"] = h.config.EnableShell
+		// Kept apart from enableShell, which settings shows as the configured
+		// value: this is whether the shell answers on the name the page was
+		// loaded from.
+		config["shellHostAllowed"] = h.shellAllowedOnHost(req.Host)
 		config["enableActions"] = h.config.EnableActions
 		config["enableUpdates"] = h.config.EnableActions
+		config["enableCleanup"] = h.config.EnableActions
 		config["enableDownload"] = true
 		config["enableNotifications"] = true
 		config["enableCloud"] = true
@@ -247,6 +252,7 @@ func (h *handler) executeTemplate(w http.ResponseWriter, req *http.Request) {
 			config["enableShell"] = h.config.EnableShell && user.Roles.Has(auth.Shell)
 			config["enableActions"] = h.config.EnableActions && user.Roles.Has(auth.Actions)
 			config["enableUpdates"] = h.config.EnableActions && user.Roles.Has(auth.Actions|auth.Update)
+			config["enableCleanup"] = h.config.EnableActions && user.Roles.Has(auth.Actions|auth.Cleanup)
 			config["enableDownload"] = user.Roles.Has(auth.Download)
 			config["enableNotifications"] = user.Roles.Has(auth.Notifications)
 			// Reading cloud-backed data is open to anyone signed in and is

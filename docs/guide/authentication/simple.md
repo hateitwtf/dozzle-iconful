@@ -117,7 +117,7 @@ Note that only duration is supported. You can only use `s`, `m`, `h` for seconds
 
 ## Setting specific filters for users
 
-Dozzle supports setting filters for users. Filters are used to restrict the containers that a user can see. Filters are set in the `users.yml` file. Here is an example:
+Dozzle supports setting filters for users. Filters are used to restrict the containers that a user can see. A host where they can't see any container is hidden too. Filters are set in the `users.yml` file. Here is an example:
 
 ```yaml
 users:
@@ -164,16 +164,17 @@ In this example, the `admin` user has no roles specified, so they have full acce
 
 Dozzle supports the following roles:
 
-| Role            | Also accepted          | Grants                                                                                             |
-| --------------- | ---------------------- | -------------------------------------------------------------------------------------------------- |
-| `shell`         | `dozzle_shell`         | Attach to a container and open an exec session. The instance also needs `--enable-shell`.          |
-| `actions`       | `dozzle_actions`       | Start, stop and restart containers. Includes `update`. The instance also needs `--enable-actions`. |
-| `update`        | `dozzle_update`        | Update a container to a newer image. Only takes effect alongside `actions`.                        |
-| `download`      | `dozzle_download`      | Download container logs as a file.                                                                 |
-| `notifications` | `dozzle_notifications` | Create and edit notification rules and destinations.                                               |
-| `cloud`         | `dozzle_cloud`         | Link, unlink and configure Dozzle Cloud, and ignore its findings.                                  |
-| `all`           | `dozzle_all`           | Every role above. This is the default when `roles` is empty.                                       |
-| `none`          | `dozzle_none`          | No roles. Logs are still viewable, subject to the user's filter. Overrides anything else.          |
+| Role            | Also accepted          | Grants                                                                                                                           |
+| --------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `shell`         | `dozzle_shell`         | Attach to a container and open an exec session. The instance also needs `--enable-shell`.                                        |
+| `actions`       | `dozzle_actions`       | Start, stop and restart containers. Includes `update` and `cleanup`. The instance also needs `--enable-actions`.                 |
+| `update`        | `dozzle_update`        | Update a container to a newer image. Only takes effect alongside `actions`.                                                      |
+| `cleanup`       | `dozzle_cleanup`       | Clean up a whole host: unused images, stopped containers, build cache and unused volumes. Only takes effect alongside `actions`. |
+| `download`      | `dozzle_download`      | Download container logs as a file.                                                                                               |
+| `notifications` | `dozzle_notifications` | Create and edit notification rules and destinations.                                                                             |
+| `cloud`         | `dozzle_cloud`         | Link, unlink and configure Dozzle Cloud, and ignore its findings.                                                                |
+| `all`           | `dozzle_all`           | Every role above. This is the default when `roles` is empty.                                                                     |
+| `none`          | `dozzle_none`          | No roles. Logs are still viewable, subject to the user's filter. Overrides anything else.                                        |
 
 Roles are separated by commas or pipes (`shell,actions` or `shell|actions`), and a JSON array works too (`["shell", "actions"]`). Names are case insensitive. The `dozzle_` prefixed aliases exist so group names from an identity provider can be passed through unchanged in forward proxy mode.
 
@@ -189,7 +190,8 @@ Any role can be prefixed with `^` to exclude it. Exclusions are applied last, so
 
 ```yaml
 roles: all,^shell # everything except shell
-roles: actions,^update # start, stop and restart, but never update an image
+roles: actions,^update,^cleanup # start, stop and restart, but never update an image
+roles: all,^cleanup # everything except cleaning up hosts
 ```
 
 `none` is the one role that cannot be negated. `^none` is ignored, and a plain `none` anywhere in the list drops every other role.

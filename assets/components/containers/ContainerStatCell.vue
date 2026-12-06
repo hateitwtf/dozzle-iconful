@@ -20,7 +20,7 @@
         :style="{ width: `${Math.min(Math.max(averageValue, 0), 100)}%` }"
       ></div>
     </div>
-    <span class="min-w-11 text-right font-mono text-xs font-semibold">{{ mobileValue }}</span>
+    <span class="min-w-11 text-end font-mono text-xs font-semibold">{{ mobileValue }}</span>
   </div>
   <div v-else class="flex flex-row items-center gap-2">
     <template v-if="mode === 'chart'">
@@ -36,7 +36,7 @@
     <template v-else>
       <progress class="progress flex-1" :class="progressClass" :value="averageValue" max="100"></progress>
     </template>
-    <span class="min-w-12 text-right text-sm tabular-nums">{{ displayValue }}</span>
+    <span class="min-w-12 text-end text-sm tabular-nums">{{ displayValue }}</span>
   </div>
 </template>
 
@@ -55,7 +55,8 @@ const {
 } = defineProps<{
   container: Container;
   type: "cpu" | "mem";
-  host: Host;
+  // a filtered user can get a container a moment before its host
+  host?: Host;
   mode?: "chart" | "progress";
   // the moving average, or the latest sample as it came in
   average?: boolean;
@@ -69,7 +70,7 @@ function totalCores(): number {
   if (container.cpuLimit && container.cpuLimit > 0) {
     return container.cpuLimit;
   }
-  return host.nCPU ?? 1;
+  return host?.nCPU ?? 1;
 }
 
 // What the pointer is on, or null when it is elsewhere. The cell reads the

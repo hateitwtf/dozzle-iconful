@@ -7,7 +7,7 @@ import { createI18n } from "vue-i18n";
 import type { Host } from "@/stores/hosts";
 import HostReclaimable from "./HostReclaimable.vue";
 
-const config = vi.hoisted(() => ({ hosts: [], base: "", version: "test", enableActions: true }));
+const config = vi.hoisted(() => ({ hosts: [], base: "", version: "test", enableActions: true, enableCleanup: true }));
 vi.mock("@/stores/config", () => ({ __esModule: true, default: config, withBase: (path: string) => path }));
 
 const i18n = createI18n({
@@ -76,6 +76,7 @@ const host: Host = {
 const fetchMock = vi.fn();
 beforeEach(() => {
   config.enableActions = true;
+  config.enableCleanup = true;
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -91,6 +92,7 @@ const button = (wrapper: ReturnType<typeof mountWith>, text: string) =>
 describe("<HostReclaimable />", () => {
   test("is read-only without actions", () => {
     config.enableActions = false;
+    config.enableCleanup = false;
     const wrapper = mountWith();
     expect(wrapper.find("input[type=checkbox]").exists()).toBe(false);
     expect(button(wrapper, "Clean up")).toBeUndefined();
@@ -100,6 +102,7 @@ describe("<HostReclaimable />", () => {
 
   test("says nothing about actions on k8s, which can't clean up at all", () => {
     config.enableActions = false;
+    config.enableCleanup = false;
     expect(mountWith({ type: "k8s" }).text()).not.toContain("Enable container actions");
   });
 
@@ -110,7 +113,16 @@ describe("<HostReclaimable />", () => {
 
   test("stays plain text on a tight disk without actions", () => {
     config.enableActions = false;
+    config.enableCleanup = false;
     expect(button(mountWith({}, 97), "Reclaimable")).toBeDefined();
+  });
+
+  test("is read-only with actions but without the cleanup role", () => {
+    config.enableCleanup = false;
+    const wrapper = mountWith({}, 97);
+    expect(wrapper.find("input[type=checkbox]").exists()).toBe(false);
+    expect(button(wrapper, "Reclaimable")).toBeDefined();
+    expect(wrapper.text()).not.toContain("Enable container actions");
   });
 
   test("hides the actions hint once actions are on", () => {
@@ -141,7 +153,7 @@ describe("<HostReclaimable />", () => {
     const wrapper = mountWith();
 
     await button(wrapper, "Clean up").trigger("click");
-    expect(wrapper.text()).toContain("Free up 4 GB on prod-1?");
+    expect(wrapper.text()).toContain("Free up 4 GB on \u2068prod-1\u2069?");
     expect(wrapper.text()).toContain("This can't be undone.");
     expect(wrapper.text()).toContain("pulls its images again");
     expect(wrapper.findAll("li").map((li) => li.text())).toEqual([

@@ -14,19 +14,19 @@
         loading="lazy"
         decoding="async"
       />
-      <cil:check-circle v-if="health === 'healthy'" class="status-badge" />
+      <mdi:check-circle-outline v-if="health === 'healthy'" class="status-badge" />
       <mdi:alert-circle v-else-if="health === 'unhealthy'" class="status-badge" />
-      <cil:media-pause v-else-if="state === 'paused'" class="status-badge" />
-      <mdi:delete-outline v-else-if="state === 'deleted'" class="status-badge" />
+      <mdi:pause-circle-outline v-else-if="state === 'paused'" class="status-badge" />
+      <mdi:trash-can-outline v-else-if="state === 'deleted'" class="status-badge" />
       <span v-else class="status-badge status-dot"></span>
     </template>
 
     <!-- Nothing matched the image, so fall back to the plain status glyph. -->
     <template v-else>
-      <cil:check-circle v-if="health === 'healthy'" class="size-full" />
+      <mdi:check-circle-outline v-if="health === 'healthy'" class="size-full" />
       <mdi:alert-circle v-else-if="health === 'unhealthy'" class="size-full" />
-      <cil:media-pause v-else-if="state === 'paused'" class="size-full" />
-      <mdi:delete-outline v-else-if="state === 'deleted'" class="size-full" />
+      <mdi:pause-circle-outline v-else-if="state === 'paused'" class="size-full" />
+      <mdi:trash-can-outline v-else-if="state === 'deleted'" class="size-full" />
       <mdi:circle-medium v-else class="size-full" />
     </template>
   </div>
@@ -52,12 +52,12 @@ const src = computed(() => (showAppIcons.value ? iconUrl(slug, isDark.value) : u
 <style scoped>
 @reference "@/main.css";
 
-/* Overhangs the logo's top-right corner. The ring punches a hole in whatever the logo
+/* Overhangs the logo's top end corner (top-left under rtl). The ring punches a hole in whatever the logo
    puts underneath so the badge stays legible on busy artwork. */
 .status-badge {
   position: absolute;
   top: -18%;
-  right: -18%;
+  inset-inline-end: -18%;
   width: 58%;
   height: 58%;
   min-width: 9px;
@@ -69,7 +69,7 @@ const src = computed(() => (showAppIcons.value ? iconUrl(slug, isDark.value) : u
 /* No glyph of its own, so it paints in the status colour rather than inheriting it. */
 .status-dot {
   top: -10%;
-  right: -10%;
+  inset-inline-end: -10%;
   width: 40%;
   height: 40%;
   min-width: 7px;

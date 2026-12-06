@@ -105,7 +105,7 @@
               :aria-label="$t('notifications.destination-form.remove-header')"
               @click="headers.splice(index, 1)"
             >
-              <carbon:close />
+              <mdi:close />
             </button>
           </div>
           <button
@@ -113,7 +113,7 @@
             class="btn btn-ghost btn-sm"
             @click="headers.push({ name: '', value: '', key: headerKeyCounter++ })"
           >
-            <carbon:add />
+            <mdi:plus />
             {{ $t("notifications.destination-form.add-header") }}
           </button>
         </div>
@@ -143,7 +143,7 @@
       </InlineNotice>
 
       <div v-if="confirmingDiscard" class="flex flex-wrap items-center justify-end gap-2">
-        <span class="mr-auto text-sm">{{ $t("notifications.destination-form.discard-title") }}</span>
+        <span class="me-auto text-sm">{{ $t("notifications.destination-form.discard-title") }}</span>
         <button class="btn btn-sm" @click="confirmingDiscard = false">
           {{ $t("notifications.destination-form.discard-keep") }}
         </button>

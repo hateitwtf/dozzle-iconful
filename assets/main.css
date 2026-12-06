@@ -17,6 +17,43 @@
   --font-mono:
     "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
     "Liberation Mono", monospace;
+
+  /* The "dozzle" wordmark is Latin in every locale, so it keeps the Latin system stack
+   * when a locale swaps --font-sans (the RTL scripts below, and any added later). A
+   * non-Latin font's metrics otherwise lift the word ~2.5px off the mark's center. */
+  --font-brand: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif;
+}
+
+/* Arabic and Persian use the system's own Arabic-script fonts, so nothing new is
+ * downloaded. Scoped by the html lang attribute, which i18n sets. The letters join, so
+ * letter-spacing is zeroed, and the rule is unlayered so it also beats the
+ * tracking-* utilities that the rest of the UI uses on labels. */
+:root:lang(ar),
+:root:lang(fa) {
+  --font-sans: "Segoe UI", "Geeza Pro", Tahoma, "Noto Sans Arabic", Arial, ui-sans-serif, system-ui, sans-serif;
+}
+
+:root:lang(ar) *,
+:root:lang(ar) *::before,
+:root:lang(ar) *::after,
+:root:lang(fa) *,
+:root:lang(fa) *::before,
+:root:lang(fa) *::after {
+  letter-spacing: 0;
+}
+
+/* Mono is what the UI sets paths, IDs, sizes and versions in, and those read left to
+ * right inside a right-to-left page: without this `/data/users.yml` renders as
+ * `data/users.yml/` and `4 KB` as `KB 4`. `plaintext` takes each value's direction from
+ * its first letter, so a translated label set in mono still reads right to left. It also
+ * re-resolves `text-end` against that direction, so a right-aligned figure would jump to
+ * the wrong side of its cell; keep it on the cell's end edge. */
+.font-mono:dir(rtl) {
+  unicode-bidi: plaintext;
+}
+
+.font-mono.text-end:dir(rtl) {
+  text-align: left;
 }
 
 /* Sets padding-top outright, and is emitted after the core spacing utilities, so
@@ -335,7 +372,7 @@
 
 /* A row inside a sidebar overflow dropdown. */
 @utility nav-menu-item {
-  @apply hover:bg-base-300 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors;
+  @apply hover:bg-base-300 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-start text-sm transition-colors;
 }
 
 @utility nav-menu-panel {
@@ -521,7 +558,7 @@ html {
 }
 
 .cm-completionDetail {
-  @apply text-base-content/60! ml-2 italic;
+  @apply text-base-content/60! ms-2 italic;
 }
 
 .cm-completionMatchedText {
@@ -529,7 +566,7 @@ html {
 }
 
 .cm-completionIcon {
-  @apply mr-2 opacity-70;
+  @apply me-2 opacity-70;
 }
 
 .cm-editor.cm-focused {
