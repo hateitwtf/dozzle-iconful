@@ -25,12 +25,18 @@ toolbar:
   restart-all: "すべて再起動"
   stop-all: "すべて停止"
   start-all: "すべて開始"
+  stop-all-now: "すべてすぐに停止"
+  restart-all-now: "すべてすぐに再起動"
+  start-all-now: "すべてすぐに開始"
   bulk-confirm-restart: "コンテナ 1 件を再起動しますか？ | コンテナ {count} 件を再起動しますか？"
   bulk-confirm-stop: "コンテナ 1 件を停止しますか？ | コンテナ {count} 件を停止しますか？"
   bulk-confirm-start: "コンテナ 1 件を開始しますか？ | コンテナ {count} 件を開始しますか？"
   bulk-self-skipped: "Dozzle 自身のコンテナはスキップされます。"
   bulk-more: "ほか {count} 件"
   bulk-failed: "{names} は完了しませんでした"
+  shift-click-skips: "Shift+クリックでこの確認を省略"
+  stop-now: "すぐに停止"
+  restart-now: "すぐに再起動"
   update: 更新
   update-service: サービスを更新
   update-pulling: 最新のイメージを取得しています...
@@ -949,6 +955,7 @@ cloud:
   usage: イベント
   usage-agent-messages: エージェントとのチャット
   usage-log-bytes: インデックス済みデータ
+  usage-hosts: ホスト
   dashboard: ダッシュボード
   error: 接続エラーです。インスタンスを再リンクしてください。
   error-unavailable: Dozzle Cloud は一時的に利用できません。しばらくしてからもう一度お試しください。
