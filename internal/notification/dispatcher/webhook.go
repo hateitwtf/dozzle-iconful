@@ -40,7 +40,7 @@ func isBlockedIP(ip net.IP) bool {
 	// IPv4-translated) embed an arbitrary IPv4 address that none of the checks
 	// above look at. Unwrap and re-check the embedded address so 2002:7f00:1::1
 	// is treated as 127.0.0.1.
-	return slices.ContainsFunc(embeddedIPv4(ip), isBlockedBaseIP)
+	return slices.ContainsFunc(EmbeddedIPv4(ip), isBlockedBaseIP)
 }
 
 func isBlockedBaseIP(ip net.IP) bool {
@@ -64,10 +64,10 @@ func isBlockedBaseIP(ip net.IP) bool {
 	return false
 }
 
-// embeddedIPv4 returns the IPv4 addresses carried inside an IPv6 transition
+// EmbeddedIPv4 returns the IPv4 addresses carried inside an IPv6 transition
 // address, or nil when the address carries none. Teredo yields two: the relay
 // server and the (obfuscated) client; an ISATAP interface ID adds one more.
-func embeddedIPv4(ip net.IP) []net.IP {
+func EmbeddedIPv4(ip net.IP) []net.IP {
 	if ip.To4() != nil {
 		return nil
 	}
@@ -212,6 +212,9 @@ func NewWebhookDispatcher(name, rawURL, templateStr string, headers map[string]s
 	}
 
 	if templateStr != "" {
+		if len(templateStr) > maxTemplateSource {
+			return nil, fmt.Errorf("template is larger than %d KB", maxTemplateSource>>10)
+		}
 		tmpl, err := template.New("webhook").Parse(templateStr)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse template: %w", err)
@@ -397,21 +400,19 @@ func (w *WebhookDispatcher) scrub(msg string) string {
 // in string values, and marshals back to JSON. This ensures all values are properly
 // JSON-escaped regardless of their content (e.g., log messages containing quotes or braces).
 func executeJSONTemplate(templateText string, data any) ([]byte, error) {
+	limits := &templateLimits{bytes: maxTemplateBytes, steps: maxTemplateSteps, text: maxTemplateText, until: time.Now().Add(maxTemplateTime)}
+
 	var structure any
 	if err := json.Unmarshal([]byte(templateText), &structure); err != nil {
 		// Not valid JSON — fall back to raw text/template execution
-		tmpl, parseErr := template.New("webhook").Parse(templateText)
-		if parseErr != nil {
-			return nil, fmt.Errorf("failed to parse template: %w", parseErr)
+		out, err := limits.render(templateText, data)
+		if err != nil {
+			return nil, err
 		}
-		var buf bytes.Buffer
-		if execErr := tmpl.Execute(&buf, data); execErr != nil {
-			return nil, fmt.Errorf("failed to execute template: %w", execErr)
-		}
-		return buf.Bytes(), nil
+		return []byte(out), nil
 	}
 
-	resolved, err := resolveTemplateValues(structure, data)
+	resolved, err := resolveTemplateValues(structure, data, limits)
 	if err != nil {
 		return nil, err
 	}
@@ -421,12 +422,12 @@ func executeJSONTemplate(templateText string, data any) ([]byte, error) {
 
 // resolveTemplateValues recursively walks a JSON structure and executes
 // Go template expressions found in string values.
-func resolveTemplateValues(v any, data any) (any, error) {
+func resolveTemplateValues(v any, data any, limits *templateLimits) (any, error) {
 	switch val := v.(type) {
 	case map[string]any:
 		result := make(map[string]any, len(val))
 		for k, child := range val {
-			resolved, err := resolveTemplateValues(child, data)
+			resolved, err := resolveTemplateValues(child, data, limits)
 			if err != nil {
 				return nil, err
 			}
@@ -436,7 +437,7 @@ func resolveTemplateValues(v any, data any) (any, error) {
 	case []any:
 		result := make([]any, len(val))
 		for i, child := range val {
-			resolved, err := resolveTemplateValues(child, data)
+			resolved, err := resolveTemplateValues(child, data, limits)
 			if err != nil {
 				return nil, err
 			}
@@ -447,15 +448,11 @@ func resolveTemplateValues(v any, data any) (any, error) {
 		if !strings.Contains(val, "{{") {
 			return val, nil
 		}
-		tmpl, err := template.New("field").Parse(val)
+		out, err := limits.render(val, data)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse template field %q: %w", val, err)
+			return nil, fmt.Errorf("template field %q: %w", val, err)
 		}
-		var buf bytes.Buffer
-		if err := tmpl.Execute(&buf, data); err != nil {
-			return nil, fmt.Errorf("failed to execute template field %q: %w", val, err)
-		}
-		return buf.String(), nil
+		return out, nil
 	default:
 		return val, nil
 	}

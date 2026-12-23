@@ -354,7 +354,7 @@ func TestSafeRelativePath(t *testing.T) {
 		require.Equal(t, ok, SafeRelativePath(ok))
 	}
 
-	for _, bad := range []string{"", "//evil.com", `/\evil.com`, "https://evil.com", "container/abc", "javascript:alert(1)"} {
+	for _, bad := range []string{"", "//evil.com", `/\evil.com`, `/x/../\evil.com`, `/./\evil.com`, "https://evil.com", "container/abc", "javascript:alert(1)"} {
 		require.Empty(t, SafeRelativePath(bad), "%q must not be redirected to", bad)
 	}
 }
@@ -362,6 +362,7 @@ func TestSafeRelativePath(t *testing.T) {
 // Password login has to keep working beside OAuth, and an account with no hash
 // must not be signed in by an empty password.
 func TestPasswordLoginStillWorksBesideOAuth(t *testing.T) {
+	t.Parallel()
 	a := testAuth(t, "amir20", testGithubProvider(t, "amir20"))
 
 	_, err := a.CreateToken("amir", "")

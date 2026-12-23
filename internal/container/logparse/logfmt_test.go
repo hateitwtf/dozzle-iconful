@@ -117,6 +117,42 @@ func TestParseLog(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "Quote inside a bare value",
+			log:     `title=The"Matrix" year=1999`,
+			want:    nil,
+			wantErr: true,
+		},
+		{
+			name:    "Quoted part after bare text",
+			log:     `a=x"y" b=1`,
+			want:    nil,
+			wantErr: true,
+		},
+		{
+			name:    "Single quote inside a bare value",
+			log:     `a=x"y b=1`,
+			want:    nil,
+			wantErr: true,
+		},
+		{
+			name: "Key right after a closing quote keeps its first byte",
+			log:  `a="x"bc=1`,
+			want: container.Fields[string]{
+				{Key: "a", Value: "x"},
+				{Key: "bc", Value: "1"},
+			},
+			wantErr: false,
+		},
+		{
+			name: "Quoted value at the end of the line",
+			log:  `a=1 b="x y"`,
+			want: container.Fields[string]{
+				{Key: "a", Value: "1"},
+				{Key: "b", Value: "x y"},
+			},
+			wantErr: false,
+		},
+		{
 			name:    "Invalid log with unclosed quotes",
 			log:     "key1=\"value1 key2=value2",
 			want:    nil,

@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/amir20/dozzle/internal/container"
@@ -13,6 +14,36 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestEventGenerator_CRLF(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		message string
+		want    string
+	}{
+		{"logfmt", "msg=timeout level=error", `{"msg":"timeout","level":"error"}`},
+		{"prefixed JSON", "ERROR\trequest failed\t" + `{"status":503}`, `{"level":"error","msg":"request failed","status":503}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := "2026-09-05T00:00:00Z " + tc.message + "\r\n"
+			g := NewEventGenerator(t.Context(), makeFakeReader(line, container.STDOUT), container.Container{})
+			event := <-g.Events
+			require.NotNil(t, event)
+			assert.Equal(t, "error", event.Level)
+			assert.Equal(t, container.LogTypeComplex, event.Type)
+			assert.JSONEq(t, tc.want, event.RawMessage)
+			assert.True(t, IsErrorLine(line, container.STDOUT))
+		})
+	}
+}
+
+func TestCreateEvent_PreservesTrailingWhitespace(t *testing.T) {
+	const message = "progress  \r"
+	for _, ending := range []string{"", "\r\n"} {
+		event := createEvent("2026-09-05T00:00:00Z "+message+ending, container.STDOUT)
+		assert.Equal(t, message, event.Message)
+	}
+}
 
 func TestEventGenerator_Pino(t *testing.T) {
 	const message = `{"level":30,"time":1788571152988,"pid":1,"hostname":"example","msg":"Service started"}`
@@ -139,18 +170,22 @@ func TestEventGenerator_doesNotStallOnSustainedLevellessStream(t *testing.T) {
 	// MaxGroupTimeDelta, every line looks like an orphaned continuation, so the
 	// skip loop buffers forever and the UI shows "no logs". The generator must
 	// give up and emit instead.
-	ctx := t.Context()
+	// The bubble makes the reader's per-line delay virtual, so the ~1s of
+	// buffering before the generator gives up takes no wall time.
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
 
-	reader := &steadyLevellessReader{ctx: ctx, base: time.Now(), step: time.Millisecond, delay: time.Millisecond}
-	// startedAt far in the past so the near-start short-circuit cannot fire
-	g := NewEventGenerator(ctx, reader, container.Container{StartedAt: time.Now().Add(-time.Hour)})
+		reader := &steadyLevellessReader{ctx: ctx, base: time.Now(), step: time.Millisecond, delay: time.Millisecond}
+		// startedAt far in the past so the near-start short-circuit cannot fire
+		g := NewEventGenerator(ctx, reader, container.Container{StartedAt: time.Now().Add(-time.Hour)})
 
-	select {
-	case event := <-g.Events:
-		require.NotNil(t, event)
-	case <-time.After(5 * time.Second):
-		t.Fatal("no event within 5s: skipOrphanedLines stalled on a sustained level-less stream")
-	}
+		select {
+		case event := <-g.Events:
+			require.NotNil(t, event)
+		case <-time.After(5 * time.Second):
+			t.Fatal("no event within 5s: skipOrphanedLines stalled on a sustained level-less stream")
+		}
+	})
 }
 
 func Test_createEvent(t *testing.T) {
