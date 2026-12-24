@@ -59,6 +59,35 @@ func TestGuessPinoLogLevel(t *testing.T) {
 	}
 }
 
+func TestGuessMongoLogLevel(t *testing.T) {
+	// Lines in the format mongod and mongos write to stdout since 4.4.
+	line := func(severity string) string {
+		return `{"t":{"$date":"2026-12-23T04:10:00.561+00:00"},"s":"` + severity + `","c":"NETWORK","id":22943,"ctx":"listener","svc":"R","msg":"Connection accepted"}`
+	}
+	tests := []struct {
+		input    string
+		expected string
+	}{
+		{line("F"), "fatal"},
+		{line("E"), "error"},
+		{line("W"), "warn"},
+		{line("I"), "info"},
+		{line("D1"), "debug"},
+		{line("D5"), "debug"},
+		{line("X"), "unknown"},
+		// "s" alone is too short to mean a severity in other JSON logs.
+		{`{"s":"E","msg":"not MongoDB"}`, "unknown"},
+	}
+	for _, test := range tests {
+		t.Run(test.input, func(t *testing.T) {
+			event := createEvent("2026-12-23T04:10:00Z "+test.input, container.STDOUT)
+			if actual := guessLogLevel(event); actual != test.expected {
+				t.Errorf("Expected %s, got %s", test.expected, actual)
+			}
+		})
+	}
+}
+
 func TestGuessOtelLogLevel(t *testing.T) {
 	tests := []struct {
 		input    string
@@ -296,6 +325,19 @@ func TestGuessLogLevel(t *testing.T) {
 			{Key: "key", Value: "value"},
 			{Key: "level", Value: "warning"},
 		}, "warn"},
+		// Monolog's line format (Laravel, Symfony).
+		{"[2026-12-23T07:00:00.123456+00:00] app.DEBUG: Notified event \"kernel.request\" [] []", "debug"},
+		{"[2026-12-23T07:00:00.123456+00:00] request.INFO: Matched route \"home\". {\"route\":\"home\"} []", "info"},
+		{"[2026-12-23 07:00:00] local.NOTICE: Cache rebuilt", "info"},
+		{"[2026-12-23 07:00:00] production.WARNING: Slow query", "warn"},
+		{"[2026-12-23 07:00:00] production.ERROR: Undefined variable $order", "error"},
+		{"[2026-12-23 07:00:00] production.CRITICAL: Payment gateway unreachable", "fatal"},
+		{"[2026-12-23 07:00:00] production.ALERT: Disk almost full", "fatal"},
+		{"[2026-12-23 07:00:00] production.EMERGENCY: Database is down", "fatal"},
+		{"production.ERROR: Undefined variable $order", "error"},
+		{"[2026-12-23 07:00:00] production.INFO: retrying after error: timeout", "info"},
+		{"[2026-12-23 07:00:00] see config.ERROR: section", "unknown"},
+		{"An alert.ALERT was raised", "unknown"},
 		// Fail2ban native format (issue #5334).
 		{"2026-10-04 08:30:00,124 fail2ban.server         [1]: INFO    Starting Fail2ban v1.1.0", "info"},
 		{"2026-10-04 08:31:02,111 fail2ban.filters        [1]: NOTICE  [sshd] Ready to monitor log file /var/log/auth.log", "info"},
@@ -339,6 +381,27 @@ func TestGuessLogLevel(t *testing.T) {
 		{"http: recovered from panic: runtime error: invalid memory address", "error"},
 		// MariaDB notes.
 		{"2026-10-12 10:00:00 0 [Note] mariadbd: ready for connections.", "info"},
+		// nginx: emerg and alert are its two worst levels.
+		{"nginx: [emerg] host not found in upstream \"app\" in /etc/nginx/conf.d/default.conf:3", "fatal"},
+		{"2026/12/23 06:00:00 [emerg] 1#1: bind() to 0.0.0.0:80 failed (98: Address already in use)", "fatal"},
+		{"2026/12/23 06:00:00 [alert] 1#1: worker process 7 exited on signal 11", "fatal"},
+		{"2026/12/23 06:00:00 [crit] 7#7: *1 connect() to unix:/run/app.sock failed", "fatal"},
+		{"[EMERGENCY] shutting down", "fatal"},
+		{container.Fields[string]{
+			{Key: "level", Value: "emerg"},
+		}, "fatal"},
+		{container.Fields[any]{
+			{Key: "severity", Value: "ALERT"},
+		}, "fatal"},
+		{container.Fields[any]{
+			{Key: "severity", Value: "EMERGENCY"},
+		}, "fatal"},
+		// "alert" and "emergency" are everyday words, and [alert] can be a component.
+		{"[INFO] [alert] rule evaluated", "info"},
+		{"12:00:00 INFO [alert] rule evaluated", "info"},
+		{"Alert: disk usage is back to normal", "unknown"},
+		{"sending alert: disk usage", "unknown"},
+		{"Emergency contact updated", "unknown"},
 		// Negative tests: ordinary prose containing level words or 'fail' prefix.
 		{"ordinary prose containing notice", "unknown"},
 		{"ordinary prose containing critical", "unknown"},

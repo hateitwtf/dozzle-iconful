@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/amir20/dozzle/internal/container"
 	"github.com/amir20/dozzle/internal/imagecheck"
+	"github.com/amir20/dozzle/internal/notification"
 	"github.com/amir20/dozzle/internal/notification/dispatcher"
 	"github.com/amir20/dozzle/types"
 	"github.com/rs/zerolog"
@@ -202,7 +204,14 @@ func (f *fakeService) Attach(_ context.Context, c container.Container, events co
 }
 
 // recordingHandler is the agent's notification manager.
+type appliedConfig struct {
+	kind    notification.ConfigKind
+	version *int64
+	empty   bool
+}
+
 type recordingHandler struct {
+	applied       appliedConfig
 	mu            sync.Mutex
 	subscriptions []types.SubscriptionConfig
 	dispatchers   []types.DispatcherConfig
@@ -230,6 +239,13 @@ func (h *recordingHandler) SetCloudStreamLogs(enabled *bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.streamLogs = enabled
+}
+
+func (h *recordingHandler) ApplyConfig(kind notification.ConfigKind, version *int64, empty bool, apply func() error) error {
+	h.mu.Lock()
+	h.applied = appliedConfig{kind, version, empty}
+	h.mu.Unlock()
+	return apply()
 }
 
 func (h *recordingHandler) ClearCloudDispatcher() {
@@ -339,6 +355,7 @@ func TestHostInfoReportsRestrictions(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, host.ActionsDisabled)
 	assert.False(t, host.ShellDisabled)
+	assert.True(t, host.ConfigVersions)
 
 	host, err = newRestrictedTestAgent(t, svc, &recordingHandler{}, Restrictions{DisableActions: true, DisableShell: true}).Host(context.Background())
 	require.NoError(t, err)
@@ -683,7 +700,7 @@ func TestUpdateNotificationConfigOverAgent(t *testing.T) {
 		Template: "{{ .Message }}",
 		Headers:  map[string]string{"Authorization": "Bearer x"},
 	}}
-	require.NoError(t, rpc.UpdateNotificationConfig(context.Background(), subscriptions, dispatchers))
+	require.NoError(t, rpc.UpdateNotificationConfig(context.Background(), subscriptions, dispatchers, nil))
 
 	handler.mu.Lock()
 	defer handler.mu.Unlock()
@@ -696,14 +713,14 @@ func TestUpdateNotificationConfigRejectedOverAgent(t *testing.T) {
 	rpc := newTestAgent(t, &fakeService{}, handler)
 
 	tooMany := make([]types.SubscriptionConfig, 1001)
-	err := rpc.UpdateNotificationConfig(context.Background(), tooMany, nil)
+	err := rpc.UpdateNotificationConfig(context.Background(), tooMany, nil, nil)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	handler.mu.Lock()
 	assert.Nil(t, handler.subscriptions, "an oversized config never reaches the handler")
 	handler.err = errors.New("disk full")
 	handler.mu.Unlock()
 
-	err = rpc.UpdateNotificationConfig(context.Background(), nil, nil)
+	err = rpc.UpdateNotificationConfig(context.Background(), nil, nil, nil)
 	assert.Equal(t, codes.Internal, status.Code(err))
 	assert.ErrorContains(t, err, "disk full")
 }
@@ -719,7 +736,7 @@ func TestUpdateCloudConfigOverAgent(t *testing.T) {
 		Prefix:     "home",
 		ExpiresAt:  &expires,
 		StreamLogs: &streamLogs,
-	}))
+	}, nil))
 
 	handler.mu.Lock()
 	d, ok := handler.cloud.(*dispatcher.CloudDispatcher)
@@ -733,7 +750,7 @@ func TestUpdateCloudConfigOverAgent(t *testing.T) {
 	assert.False(t, handler.cleared)
 	handler.mu.Unlock()
 
-	require.NoError(t, rpc.UpdateCloudConfig(context.Background(), nil))
+	require.NoError(t, rpc.UpdateCloudConfig(context.Background(), nil, nil))
 	handler.mu.Lock()
 	defer handler.mu.Unlock()
 	assert.True(t, handler.cleared, "a nil config clears the agent's cloud dispatcher")
@@ -834,6 +851,41 @@ func TestScaleServiceOverAgent(t *testing.T) {
 	assert.Empty(t, restricted.recorded())
 }
 
+func (s *scalingService) UpdateService(_ context.Context, id string, _ bool) error {
+	s.record("update service " + id)
+	return s.err
+}
+
+func (s *scalingService) UpdateContainer(_ context.Context, _ container.Container, progressCh chan<- container.UpdateProgress) (bool, error) {
+	close(progressCh)
+	return false, s.err
+}
+
+func TestUpdateServiceOverAgent(t *testing.T) {
+	manager := &scalingService{fakeService: &fakeService{}}
+	require.NoError(t, newTestAgent(t, manager, &recordingHandler{}).UpdateService(t.Context(), "svc1", false))
+	assert.Equal(t, []string{"update service svc1"}, manager.recorded())
+
+	worker := newTestAgent(t, &scalingService{fakeService: &fakeService{}, err: container.ErrNotSwarmManager}, &recordingHandler{})
+	assert.ErrorIs(t, worker.UpdateService(t.Context(), "svc1", false), container.ErrNotSwarmManager)
+	_, err := worker.UpdateContainer(t.Context(), "abc", make(chan container.UpdateProgress, 1))
+	assert.ErrorIs(t, err, container.ErrNotSwarmManager, "so the hub asks a manager")
+
+	slow := newTestAgent(t, &scalingService{fakeService: &fakeService{}, err: fmt.Errorf("update: %w", context.DeadlineExceeded)}, &recordingHandler{})
+	err = slow.UpdateService(t.Context(), "svc1", false)
+	assert.Error(t, err)
+	assert.NotErrorIs(t, err, container.ErrNotSwarmManager, "a manager that was slow may still do it, so no other is asked")
+
+	restricted := &scalingService{fakeService: &fakeService{}}
+	err = newRestrictedTestAgent(t, restricted, &recordingHandler{}, Restrictions{DisableActions: true}).UpdateService(t.Context(), "svc1", false)
+	assert.ErrorIs(t, err, container.ErrNotSwarmManager)
+	assert.Empty(t, restricted.recorded())
+
+	pinned := &scalingService{fakeService: &fakeService{}, err: container.ErrServicePinned}
+	err = newRestrictedTestAgent(t, pinned, &recordingHandler{}, Restrictions{DisableActions: true}).UpdateService(t.Context(), "svc1", true)
+	assert.ErrorIs(t, err, container.ErrServicePinned, "a check is no action")
+}
+
 // A node whose agent is down must read as "ask the next host", or one dead
 // worker ends the search for a manager depending on map order.
 func TestScaleServiceUnreachableAgent(t *testing.T) {
@@ -848,4 +900,17 @@ func TestScaleServiceUnreachableAgent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	assert.ErrorIs(t, rpc.ScaleService(ctx, "svc1", 3), container.ErrNotSwarmManager)
+}
+
+func TestConfigVersionOverAgent(t *testing.T) {
+	handler := &recordingHandler{}
+	rpc := newTestAgent(t, &fakeService{}, handler)
+	never, some := int64(0), int64(1<<60)
+
+	require.NoError(t, rpc.UpdateCloudConfig(t.Context(), nil, &never))
+	assert.Equal(t, appliedConfig{notification.CloudLinkConfig, &never, true}, handler.applied, "0 must not arrive as unset")
+	require.NoError(t, rpc.UpdateCloudConfig(t.Context(), &types.CloudConfig{APIKey: "k"}, &some))
+	assert.Equal(t, appliedConfig{notification.CloudLinkConfig, &some, false}, handler.applied)
+	require.NoError(t, rpc.UpdateNotificationConfig(t.Context(), []types.SubscriptionConfig{{ID: 1}}, nil, nil))
+	assert.Equal(t, appliedConfig{notification.RulesConfig, nil, false}, handler.applied)
 }

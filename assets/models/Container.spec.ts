@@ -52,6 +52,15 @@ describe("powerAction and canRestart", () => {
     expect(powerAction({ state: "exited", isSwarm: true })).toBeUndefined();
     expect(canRestart({ state: "running", isSwarm: true })).toBe(false);
   });
+
+  test("a pod restarts only when something recreates it", () => {
+    const pod = (kind?: string) => ({ "@k8s.namespace": "shop", ...(kind && { "owner.kind": kind }) });
+    expect(canRestart({ state: "running", labels: pod("ReplicaSet") })).toBe(true);
+    expect(canRestart({ state: "exited", labels: pod("ReplicaSet") })).toBe(true);
+    expect(canRestart({ state: "running", labels: pod() })).toBe(false);
+    expect(canRestart({ state: "running", labels: pod("Job") })).toBe(true);
+    expect(canRestart({ state: "exited", labels: pod("Job") })).toBe(false);
+  });
 });
 
 describe("Container.namespace", () => {
@@ -126,6 +135,15 @@ describe("Container.health", () => {
 describe("Container.storageKey", () => {
   test("combines stripped image with command", () => {
     expect(makeContainer({ image: "nginx:1.25", command: "run" }).storageKey).toBe("nginx:run");
+  });
+
+  test("does not collide across images on a registry with a port", () => {
+    const a = makeContainer({ image: "localhost:5000/app:1", command: "run" });
+    const b = makeContainer({ image: "localhost:5000/db:1", command: "run" });
+    const upgraded = makeContainer({ image: "localhost:5000/app:2", command: "run" });
+    expect(a.storageKey).toBe("localhost:5000/app:run");
+    expect(b.storageKey).not.toBe(a.storageKey);
+    expect(upgraded.storageKey).toBe(a.storageKey);
   });
 });
 
@@ -384,6 +402,17 @@ describe("Container.portMappings", () => {
   });
 });
 
+describe("Container.portBindings", () => {
+  test("keeps udp apart from tcp on the same host port", () => {
+    expect(
+      makeContainer({ ports: ["0.0.0.0:53->53/udp", ":::53->53/udp", "0.0.0.0:53->5353/tcp", "80/tcp"] }).portBindings,
+    ).toEqual([
+      { host: 53, container: 53, protocol: "udp" },
+      { host: 53, container: 5353, protocol: "tcp" },
+    ]);
+  });
+});
+
 describe("Container.traefikUrls", () => {
   test("empty without traefik labels", () => {
     expect(makeContainer().traefikUrls).toEqual([]);
@@ -463,6 +492,16 @@ describe("Container.traefikUrls", () => {
     );
     expect(
       makeContainer({ labels: { "traefik.http.routers.g.rule": "HostRegexp(`{sub:.+}.example.com`)" } }).traefikUrls,
+    ).toEqual([]);
+  });
+
+  test("skips negated host and path matchers", () => {
+    const labels = {
+      "traefik.http.routers.g.rule": "Host(`example.com`) && !Host(`internal.example.com`) && !PathPrefix(`/admin`)",
+    };
+    expect(makeContainer({ labels }).traefikUrls).toEqual(["http://example.com"]);
+    expect(
+      makeContainer({ labels: { "traefik.http.routers.g.rule": "!Host(`internal.example.com`)" } }).traefikUrls,
     ).toEqual([]);
   });
 
@@ -676,6 +715,22 @@ describe("applyJSON", () => {
     expect(c.group).toBe("g");
     expect(c.sizeRw).toBe(42);
     expect(c.startedAt.toISOString()).toBe("2026-01-02T00:00:00.000Z");
+  });
+
+  test("follows a pod to its new node", () => {
+    const c = makeContainer();
+    c.applyJSON(json({ host: "node-b", image: "app:2", labels: { app: "web" } }));
+    expect(c.host).toBe("node-b");
+    expect(c.image).toBe("app:2");
+    expect(c.labels).toEqual({ app: "web" });
+  });
+
+  test("takes the ports a container got when it started, and drops them again", () => {
+    const c = makeContainer();
+    c.applyJSON(json({ state: "running", ports: [":8080->80/tcp"] }));
+    expect(c.publishedPorts).toEqual([8080]);
+    c.applyJSON(json());
+    expect(c.publishedPorts).toEqual([]);
   });
 
   test("a re-list keeps volumes and mount stats it does not carry", () => {

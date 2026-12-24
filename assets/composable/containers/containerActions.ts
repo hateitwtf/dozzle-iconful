@@ -44,9 +44,9 @@ export function createPullProgress() {
   };
 }
 
-// Reads the text/event-stream both update endpoints answer with
-// (/containers/{id}/actions/update and /api/update/self).
-export async function readUpdateProgress(response: Response, onEvent: (event: UpdateProgress) => void) {
+// Reads the text/event-stream the update endpoints answer with
+// (/containers/{id}/actions/update, /api/update/self and /api/updates).
+export async function readUpdateProgress<T = UpdateProgress>(response: Response, onEvent: (event: T) => void) {
   const reader = response.body?.getReader();
   if (!reader) return;
 
@@ -64,12 +64,23 @@ export async function readUpdateProgress(response: Response, onEvent: (event: Up
       for (const chunk of chunks) {
         const dataLine = chunk.split("\n").find((l) => l.startsWith("data: "));
         if (!dataLine) continue;
-        onEvent(JSON.parse(dataLine.slice(6)) as UpdateProgress);
+        onEvent(JSON.parse(dataLine.slice(6)) as T);
       }
     }
   } finally {
-    reader.cancel();
+    // Rejects when the connection was cut, so it has to be waited for.
+    await reader.cancel();
   }
+}
+
+// On k8s a restart deletes the whole pod, so the dialog names everything in it.
+function podSiblings(container: Container): Container[] {
+  if (config.mode !== "k8s") return [];
+  const pod = container.id.slice(0, container.id.lastIndexOf(":") + 1);
+  // A finished init container has nothing left to stop.
+  return useContainerStore().containers.filter(
+    (c) => c.id.startsWith(pod) && c.id !== container.id && (c.state === "running" || c.state === "restarting"),
+  );
 }
 
 export const useContainerActions = (container: Ref<Container>) => {
@@ -210,7 +221,7 @@ export const useContainerActions = (container: Ref<Container>) => {
   const pending = shallowRef<BulkPlan>();
   function ask(action: "stop" | "restart", event?: MouseEvent) {
     if (event?.shiftKey) return actionHandler(action);
-    pending.value = { action, targets: [container.value], skippedSelf: false };
+    pending.value = { action, targets: [container.value, ...podSiblings(container.value)], skippedSelf: false };
   }
   // The container the dialog named: the view can move to another one while it is open.
   const confirm = (plan: BulkPlan) => actionHandler(plan.action, plan.targets[0]);

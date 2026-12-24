@@ -2,14 +2,18 @@ package cli
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"embed"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -85,8 +89,8 @@ func (c ServerCmd) Run(args Args, certs embed.FS) error {
 		// Only the operator's agents: dozzle.yml agents come from the server-mode UI,
 		// and the private ones among them need a pair swarm mode never loads.
 		agentManager := hostservice.NewRetriableClientManager(args.EnvAgents, nil, args.Timeout, certs)
-		// Only these agents. Swarm nodes are found by a DNS lookup on each
-		// container listing, which is not something to run on a timer.
+		// Only these agents. Swarm nodes are looked for by StartNotificationManager
+		// and on each container listing.
 		go agentManager.RetryFailedHosts(ctx)
 		manager := hostservice.NewSwarmClientManager(localClient, certs, args.Timeout, agentManager, args.Filter)
 		multiHostService := hostservice.NewMultiHostService(manager, args.Timeout)
@@ -131,6 +135,7 @@ func (c ServerCmd) Run(args Args, certs embed.FS) error {
 
 		go StartEvent(args, "k8s", localClient, "")
 		hostService = clusterService
+		notificationService = clusterService
 	}
 
 	// The sidebar and a removed container's page name what was removed lately.
@@ -154,12 +159,13 @@ func (c ServerCmd) Run(args Args, certs embed.FS) error {
 
 	cloudClient := cloud.NewClient(apiKeyFunc, instanceID, args.Version(), cloud.ToolDeps{
 		EnableActions:       args.EnableActions,
+		RestartOnly:         args.Mode == "k8s",
 		ImageCheckMode:      imagecheck.Mode(args.ImageCheckMode),
 		HostService:         cloudHostService,
 		Principal:           cloud.APIKeyPrincipal(args.Filter),
 		NotificationService: notificationService,
 		ConfigHostService:   newConfigHostService(args.Mode, hostService),
-		StreamHostService:   newStreamHostService(hostService),
+		StreamHostService:   newStreamHostService(args.Mode, hostService),
 	})
 	cloudClient.SetDeployment(args.Mode, swarmClusterID)
 	cloudClient.SetStreamLogsFunc(func() bool {
@@ -303,16 +309,17 @@ func oidcAuth(args Args) web.OAuthAuthorizer {
 	}
 
 	authorizer := auth.NewOIDCAuth(auth.OIDCConfig{
-		Issuer:       args.AuthOidcIssuer,
-		ClientID:     args.AuthOidcClientID,
-		ClientSecret: args.AuthOidcClientSecret,
-		DisplayName:  args.AuthOidcName,
-		RolesClaim:   args.AuthOidcRolesClaim,
-		FiltersClaim: args.AuthOidcFiltersClaim,
-		Scopes:       args.AuthOidcScopes,
-		LogoutURL:    args.AuthLogoutUrl,
-		DataDir:      dataDir,
-	}, args.Base, args.SessionTTL, auth.SessionSecret(dataDir))
+		Issuer:        args.AuthOidcIssuer,
+		ClientID:      args.AuthOidcClientID,
+		ClientSecret:  args.AuthOidcClientSecret,
+		DisplayName:   args.AuthOidcName,
+		RolesClaim:    args.AuthOidcRolesClaim,
+		FiltersClaim:  args.AuthOidcFiltersClaim,
+		Scopes:        args.AuthOidcScopes,
+		LogoutURL:     args.AuthLogoutUrl,
+		DataDir:       dataDir,
+		IDTokenCookie: args.Mode == "swarm",
+	}, args.Base, args.SessionTTL, sessionSecret(args, dataDir, nil))
 
 	log.Info().
 		Str("issuer", args.AuthOidcIssuer).
@@ -320,6 +327,39 @@ func oidcAuth(args Args) web.OAuthAuthorizer {
 		Msg("Using OpenID Connect authentication; users and roles come from the token")
 
 	return authorizer
+}
+
+// minSharedSecret is the shortest OAuth client secret sessions may be signed with.
+// Providers generate at least this much. A shorter one was probably typed by hand,
+// and anything signed with it lets an attacker test guesses offline.
+const minSharedSecret = 32
+
+// sessionSecret is what sessions are signed with. Swarm nodes each have their own
+// /data while the load balancer sends every request to any of them, so a random
+// secret per node would sign the user out on the next one. There it comes from
+// the private things every node is configured with: password hashes and OAuth
+// client secrets. All of them go in here, even though simple auth adds the hashes
+// itself, because other keys are derived from this alone. With nothing strong
+// enough it stays the random one.
+func sessionSecret(args Args, dir string, users map[string]*auth.User) []byte {
+	if args.Mode != "swarm" {
+		return auth.SessionSecret(dir)
+	}
+	private := []string{args.AuthGithubClientSecret, args.AuthOidcClientSecret}
+	strong := len(args.AuthGithubClientSecret) >= minSharedSecret || len(args.AuthOidcClientSecret) >= minSharedSecret
+	for _, name := range slices.Sorted(maps.Keys(users)) {
+		private = append(private, users[name].Password)
+		strong = strong || users[name].Password != ""
+	}
+	if !strong {
+		log.Warn().Int("minLength", minSharedSecret).Msg("Users may be signed out when another swarm node answers: sessions can only be shared with a password in users.yml or a long enough OAuth client secret")
+		return auth.SessionSecret(dir)
+	}
+	key, err := hkdf.Key(sha256.New, fmt.Appendf(nil, "%q", private), nil, "dozzle swarm session", sha256.Size)
+	if err != nil {
+		log.Fatal().Err(err).Msg("Could not derive the session secret")
+	}
+	return key
 }
 
 func fileExists(filename string) bool {
@@ -362,9 +402,14 @@ func createServer(args Args, content fs.FS, freshInstall bool, hostService web.H
 		log.Debug().Int("users", len(db.Users)).Msg("Loaded users")
 		simpleUsers = len(db.Users)
 		// Sits next to users.yml so it lands on the same volume operators already
-		// persist, and so a multi-replica setup sharing that volume signs with the
-		// same key.
-		simpleAuth := auth.NewSimpleAuth(db, args.SessionTTL, auth.SessionSecret(filepath.Dir(userFilePath)))
+		// persist. Swarm nodes don't use it, see sessionSecret.
+		secretFrom := func(users map[string]*auth.User) []byte {
+			return sessionSecret(args, filepath.Dir(userFilePath), users)
+		}
+		simpleAuth := auth.NewSimpleAuth(db, args.SessionTTL, secretFrom(db.Users))
+		if args.Mode == "swarm" {
+			simpleAuth.DeriveSecret(secretFrom)
+		}
 		authorizer = simpleAuth
 
 		if providers := oauthProviders(args); len(providers) > 0 {

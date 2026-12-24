@@ -14,6 +14,7 @@ import (
 	"github.com/amir20/dozzle/internal/analytics"
 	"github.com/amir20/dozzle/internal/config"
 	"github.com/amir20/dozzle/internal/container"
+	"github.com/amir20/dozzle/internal/container/docker/swap"
 	"github.com/amir20/dozzle/internal/imagecheck"
 	"github.com/amir20/dozzle/internal/selfupdate"
 	"github.com/amir20/dozzle/internal/updatepolicy"
@@ -29,6 +30,7 @@ const (
 	autoUpdateNoContainer = selfupdate.ReasonNoContainer
 	autoUpdatePinnedTag   = selfupdate.ReasonPinnedTag
 	autoUpdateSwarmWorker = selfupdate.ReasonSwarmWorker
+	autoUpdatePinnedStack = selfupdate.ReasonPinnedStack
 	autoUpdateActionsOff  = "actions-off"
 )
 
@@ -53,10 +55,10 @@ type selfImage struct {
 
 // Seams for tests, so nothing here reaches docker or a registry.
 var (
-	selfUpdateStart        = selfupdate.Start
-	selfUpdateSwarmManager = selfupdate.SwarmManager
-	selfUpdateInspect      = inspectSelf
-	selfUpdateCheck        = func(ctx context.Context, image string, digests []string, force bool) imagecheck.Result {
+	selfUpdateStart       = selfupdate.Start
+	selfUpdateSwarmReason = selfupdate.SwarmReason
+	selfUpdateInspect     = inspectSelf
+	selfUpdateCheck       = func(ctx context.Context, image string, digests []string, force bool) imagecheck.Result {
 		return imagecheck.Shared().Check(ctx, image, digests, force)
 	}
 )
@@ -90,7 +92,7 @@ func inspectSelf(ctx context.Context, hostService HostService, id string) (selfI
 		self := selfImage{ImageID: inspect.Image}
 		if inspect.Config != nil {
 			self.Labels = inspect.Config.Labels
-			self.Ref = selfupdate.SelfRef(inspect.Config)
+			self.Ref = swap.ImageRef(inspect.Config)
 			self.Swarm = selfupdate.SwarmTask(inspect.Config.Labels)
 			if self.Swarm {
 				self.ServiceID = selfupdate.SwarmServiceID(inspect.Config.Labels)
@@ -151,8 +153,10 @@ type autoUpdateSupport struct {
 	Supported bool
 	Reason    string
 	Image     string
-	self      selfImage
-	selfID    string
+	// pinned is set whatever Reason says.
+	pinned bool
+	self   selfImage
+	selfID string
 }
 
 func checkAutoUpdateSupport(ctx context.Context, cfg *Config, hostService HostService) autoUpdateSupport {
@@ -170,13 +174,20 @@ func checkAutoUpdateSupport(ctx context.Context, cfg *Config, hostService HostSe
 		log.Debug().Err(err).Str("container", id).Msg("auto update: could not inspect own container")
 		return autoUpdateSupport{Reason: autoUpdateNoContainer}
 	}
+	swarmReason := ""
+	if self.Swarm {
+		swarmReason = selfUpdateSwarmReason(ctx, self.ServiceID)
+	}
 	s := autoUpdateSupport{Image: self.Ref, self: self, selfID: id}
+	s.pinned = swarmReason == autoUpdatePinnedStack || pinnedReference(self.Ref)
 	switch {
-	case self.Swarm && !selfUpdateSwarmManager(ctx, self.ServiceID):
-		s.Reason = autoUpdateSwarmWorker
+	case swarmReason == autoUpdateSwarmWorker:
+		s.Reason = swarmReason
 	case !cfg.EnableActions:
 		s.Reason = autoUpdateActionsOff
-	case pinnedReference(self.Ref):
+	case swarmReason == autoUpdatePinnedStack:
+		s.Reason = swarmReason
+	case s.pinned:
 		s.Reason = autoUpdatePinnedTag
 	default:
 		s.Supported = true
@@ -366,7 +377,7 @@ func (s *autoUpdateScheduler) updateScheduledContainers(ctx context.Context) {
 		if len(outdated) == 0 {
 			return
 		}
-		done, err := bulkUpdates.Start(outdated, "schedule", selfService, "", s.flushUsage)
+		job, err := bulkUpdates.Start(outdated, "schedule", selfService, "", s.flushUsage)
 		if errors.Is(err, errBulkUpdateBusy) {
 			continue
 		}
@@ -376,7 +387,7 @@ func (s *autoUpdateScheduler) updateScheduledContainers(ctx context.Context) {
 		}
 		log.Info().Int("count", len(outdated)).Msg("auto update: updating containers")
 		select {
-		case <-done:
+		case <-job.done:
 		case <-ctx.Done():
 		}
 		return

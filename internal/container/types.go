@@ -259,7 +259,7 @@ type RemovedContainer struct {
 	// Replaced marks a record a running container of the same workload took over:
 	// the sidebar hides it, the container's title menu still lists it.
 	Replaced bool `json:"replaced,omitempty"`
-	// Workload is what a successor shares with it (see workloadOf), kept to forget
+	// Workload is what a successor shares with it (see WorkloadOf), kept to forget
 	// the record once one runs.
 	Workload string `json:"-"`
 }
@@ -452,11 +452,14 @@ var (
 	ErrDigestMismatch = errors.New("container no longer runs the expected image")
 	// ErrNotSwarmManager means this host cannot change the swarm service: it is
 	// a worker, outside any swarm, or a manager of another swarm. Only a
-	// manager of the service's own swarm can scale it.
+	// manager of the service's own swarm can scale or update it.
 	ErrNotSwarmManager = errors.New("no swarm manager is reachable")
 	// ErrServiceNotReplicated refuses to scale a global service, which runs
 	// one task per node and has no replica count.
 	ErrServiceNotReplicated = errors.New("only a replicated service can be scaled")
+	// ErrServicePinned refuses to update a service whose stack file names a digest: the
+	// next deploy would undo it.
+	ErrServicePinned = errors.New("the stack file pins this service to a digest, change it there")
 )
 
 // DigestOf is the sha256:... part of a repo@sha256:... reference, or ref

@@ -26,10 +26,11 @@ func IsErrorLine(line string, std container.StdType) bool {
 }
 
 // mayBeError is a superset test for the error and fatal aliases in logLevels
-// (error, err, fail, fatal, sev, severe, crit, critical), the upper-case-only
-// PANIC, their single-letter forms, and the numeric levels of pino, Monolog
-// and OpenTelemetry. A false negative would hide an error from the count, so
-// anything ambiguous passes.
+// (error, err, fail, fatal, sev, severe, crit, critical, emerg), the
+// upper-case-only PANIC, the tagged-only alert and emergency, their
+// single-letter forms, the numeric levels of pino, Monolog and
+// OpenTelemetry, and the severity codes of MongoDB. A false negative would hide
+// an error from the count, so anything ambiguous passes.
 func mayBeError(line string) bool {
 	message := line
 	if _, after, ok := strings.Cut(line, " "); ok {
@@ -46,8 +47,18 @@ func mayBeError(line string) bool {
 		// ORing in 0x20 lowercases ASCII letters and leaves every byte that could
 		// alias one of the letters below unchanged.
 		switch message[i] | 0x20 {
+		case 'a':
+			if i+4 < len(message) && message[i+1]|0x20 == 'l' && message[i+2]|0x20 == 'e' &&
+				message[i+3]|0x20 == 'r' && message[i+4]|0x20 == 't' {
+				return true
+			}
 		case 'e':
 			if message[i+1]|0x20 == 'r' && message[i+2]|0x20 == 'r' {
+				return true
+			}
+			// emerg, and emergency with it.
+			if i+4 < len(message) && message[i+1]|0x20 == 'm' && message[i+2]|0x20 == 'e' &&
+				message[i+3]|0x20 == 'r' && message[i+4]|0x20 == 'g' {
 				return true
 			}
 		case 'f':
@@ -83,11 +94,12 @@ func mayBeError(line string) bool {
 		}
 	}
 
-	// Numeric levels only mean anything inside JSON. The object does not have
+	// Numeric levels and MongoDB's codes only mean anything inside JSON. The object does not have
 	// to open the line: parsePrefixedJSON also reads one after a text prefix,
 	// and a plain object may carry leading whitespace.
 	if sawBrace {
-		return hasNumericErrorLevel(message) || strings.Contains(message, `"severityNumber"`)
+		return hasNumericErrorLevel(message) || strings.Contains(message, `"severityNumber"`) ||
+			strings.Contains(message, `"s":"E"`) || strings.Contains(message, `"s":"F"`)
 	}
 	return false
 }

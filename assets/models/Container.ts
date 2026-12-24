@@ -149,10 +149,19 @@ export const powerAction = (container: { state: ContainerState; isSwarm?: boolea
 /**
  * Whether the container can be restarted on its own. A swarm task cannot: swarm
  * replaces it the moment it stops, so starting it again leaves a duplicate the
- * orchestrator no longer manages (#5679). The host refuses one too.
+ * orchestrator no longer manages (#5679). The host refuses one too, and a pod that
+ * nothing would recreate: one with no controller, or of a finished Job.
  */
-export const canRestart = (container: { state: ContainerState; isSwarm?: boolean }) =>
-  !container.isSwarm && powerAction(container) !== undefined;
+export const canRestart = (container: {
+  state: ContainerState;
+  isSwarm?: boolean;
+  labels?: Record<string, string>;
+}) => {
+  if (container.isSwarm || powerAction(container) === undefined) return false;
+  if (!container.labels?.["@k8s.namespace"]) return true;
+  const owner = container.labels["owner.kind"];
+  return !!owner && !(owner === "Job" && isStopped(container));
+};
 
 export class GroupedContainers {
   constructor(
@@ -227,19 +236,19 @@ export class Container {
   public mountStats: Record<string, MountStat>;
 
   public readonly id: string;
-  public readonly created: Date;
+  public created: Date;
   public startedAt: Date;
   public finishedAt: Date;
-  public readonly image: string;
-  public readonly command: string;
-  public readonly host: string;
-  public readonly labels: Record<string, string>;
+  public image: string;
+  public command: string;
+  public host: string;
+  public labels: Record<string, string>;
   public state: ContainerState;
-  public readonly cpuLimit: number;
-  public readonly memoryLimit: number;
+  public cpuLimit: number;
+  public memoryLimit: number;
   public group?: string;
   public isNew: boolean;
-  public readonly ports: string[];
+  public ports: string[];
   // bytes in the writable layer; undefined until the server has measured it
   public sizeRw?: number;
   public volumes: VolumeUsage[];
@@ -404,22 +413,33 @@ export class Container {
   }
 
   /**
-   * Published tcp bindings, parsed out of Docker's `ip:host->container/proto` strings.
-   * Ports that are only exposed, never published, have no host side and are dropped.
+   * Published bindings of every protocol, parsed out of Docker's `ip:host->container/proto`
+   * strings. Ports that are only exposed, never published, have no host side and are dropped.
    */
-  get portMappings() {
-    const byHostPort = new Map<number, number>();
+  get portBindings() {
+    const byHostPort = new Map<string, { host: number; container: number; protocol: string }>();
 
     for (const binding of this.ports) {
-      if (!binding.endsWith("/tcp") || !binding.includes("->")) continue;
+      if (!binding.includes("->")) continue;
       const [from, to] = binding.split("->");
+      const [target, protocol = "tcp"] = to.split("/");
       const host = Number(from.split(":").pop());
-      const target = Number(to.replace("/tcp", ""));
+      const container = Number(target);
       if (!Number.isInteger(host) || host <= 0 || host > 65535) continue;
-      if (!byHostPort.has(host)) byHostPort.set(host, Number.isInteger(target) ? target : host);
+      const key = `${host}/${protocol}`;
+      if (!byHostPort.has(key)) {
+        byHostPort.set(key, { host, container: Number.isInteger(container) ? container : host, protocol });
+      }
     }
 
-    return [...byHostPort.entries()].sort(([a], [b]) => a - b).map(([host, container]) => ({ host, container }));
+    return [...byHostPort.values()].sort((a, b) => a.host - b.host);
+  }
+
+  /** The tcp bindings only: the ones a browser could open. */
+  get portMappings() {
+    return this.portBindings
+      .filter(({ protocol }) => protocol === "tcp")
+      .map(({ host, container }) => ({ host, container }));
   }
 
   /** Host ports this container publishes. Suggests a value when `dev.dozzle.url` is missing. */
@@ -461,8 +481,15 @@ export class Container {
       const { rule, entrypoints, tls } = routers.get(name)!;
       if (!rule) continue;
       const secure = tls || /(^|,)\s*(websecure|https)\s*(,|$)/i.test(entrypoints ?? "");
-      const path = rule.match(/\bPath(?:Prefix)?\(`([^`]+)`\)/)?.[1] ?? "";
-      for (const [, hosts] of rule.matchAll(/\bHost\(([^)]*)\)/g)) {
+      // A negated matcher names what the router refuses, so it never forms the
+      // suggested address: `!Host(...)` is an excluded host and `!PathPrefix(...)`
+      // is a path that does not reach this container.
+      const negated = (index: number) => rule.slice(0, index).trimEnd().endsWith("!");
+      const pathMatch = [...rule.matchAll(/\bPath(?:Prefix)?\(`([^`]+)`\)/g)].find((m) => !negated(m.index));
+      const path = pathMatch?.[1] ?? "";
+      for (const match of rule.matchAll(/\bHost\(([^)]*)\)/g)) {
+        if (negated(match.index)) continue;
+        const hosts = match[1];
         for (const [, host] of hosts.matchAll(/`([^`]+)`/g)) {
           urls.add(`${secure ? "https" : "http"}://${host}${path === "/" ? "" : path}`);
         }
@@ -571,11 +598,21 @@ export class Container {
   // field missing there is gone; a re-list leaves a missing field as it was.
   public applyJSON(c: ContainerJson, { whole = false } = {}) {
     this.name = c.name;
+    // A k8s pod keeps its id when it moves to another node or gets a new image.
+    this.host = c.host ?? "";
+    this.image = c.image;
+    this.command = c.command;
+    this.labels = c.labels ?? {};
+    this.created = new Date(c.created);
+    this.cpuLimit = c.cpuLimit;
+    this.memoryLimit = c.memoryLimit;
     this.group = c.group;
     this.state = c.state;
     this.health = c.health;
     this.startedAt = new Date(c.startedAt);
     this.finishedAt = new Date(c.finishedAt);
+    // Every payload knows the ports and leaves the field out when there are none.
+    this.ports = c.ports ?? [];
     if (c.sizeRw !== undefined) this.sizeRw = c.sizeRw;
     if (whole) {
       if (c.mountStats) this.updateMountStats(c.mountStats);

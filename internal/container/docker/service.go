@@ -34,7 +34,7 @@ type UpdateClient interface {
 	ContainerRemove(ctx context.Context, containerID string) error
 	ContainerCreate(ctx context.Context, inspectResp docker_types.InspectResponse, name string) (string, error)
 	NetworkDependents(ctx context.Context, id string, name string) ([]string, error)
-	ServiceUpdate(ctx context.Context, serviceID string, image string) error
+	container.ServiceUpdater
 	ContainerLogsTail(ctx context.Context, id string, lines int) (io.ReadCloser, error)
 	// SwapAPI is the engine client UpdateContainer swaps containers, and
 	// cleans up images, with.
@@ -75,6 +75,24 @@ type Service struct {
 	store      *container.Store
 	checker    *imagecheck.Checker
 	histograms *histogram.Counter
+}
+
+// swapping has the containers being updated or rolled back. Two people can start one
+// at once, in a swarm from two nodes, but it always runs here, on the container's host.
+// Not in Service: a swarm node has one for itself and one for its peers.
+var swapping sync.Map
+
+var errSwapping = errors.New("this container is already being updated")
+
+// lockSwap takes the container id, or the name, until unlock. A swap needs both: the
+// replacement has another id, and the old container another name, while the swap still
+// waits for the replacement to be healthy.
+func lockSwap(host, key string) (unlock func(), err error) {
+	key = host + "/" + key
+	if _, busy := swapping.LoadOrStore(key, true); busy {
+		return nil, errSwapping
+	}
+	return func() { swapping.Delete(key) }, nil
 }
 
 func NewService(client UpdateClient, labels container.ContainerLabels) *Service {
@@ -259,6 +277,12 @@ func (d *Service) UpdateContainer(ctx context.Context, c container.Container, pr
 		return false, err
 	}
 
+	unlock, err := lockSwap(c.Host, c.ID)
+	if err != nil {
+		return fail(err)
+	}
+	defer unlock()
+
 	// 1. Inspect container to get full config
 	inspectResp, err := d.client.ContainerInspect(ctx, c.ID)
 	if err != nil {
@@ -267,6 +291,11 @@ func (d *Service) UpdateContainer(ctx context.Context, c container.Container, pr
 	if inspectResp.Config == nil {
 		return fail(fmt.Errorf("inspect failed: container has no config"))
 	}
+	unlockName, err := lockSwap(c.Host, inspectResp.Name)
+	if err != nil {
+		return fail(err)
+	}
+	defer unlockName()
 	// Checked before the pull: there is nothing to pull for a container that
 	// will not be swapped.
 	if !swap.Running(inspectResp.State) {
@@ -305,7 +334,12 @@ func (d *Service) UpdateContainer(ctx context.Context, c container.Container, pr
 	if serviceName != "" {
 		progress(container.UpdateProgress{Status: container.UpdateRecreating})
 		serviceID := c.Labels[container.SwarmServiceIDLabel]
-		if err := d.client.ServiceUpdate(ctx, serviceID, imageName); err != nil {
+		err := d.client.UpdateService(ctx, serviceID, false)
+		// Not reported as failed: ContainerService asks a manager next.
+		if errors.Is(err, container.ErrNotSwarmManager) {
+			return false, err
+		}
+		if err != nil {
 			return fail(fmt.Errorf("service update failed: %w", err))
 		}
 		progress(container.UpdateProgress{Status: container.UpdateDone})
@@ -529,6 +563,10 @@ func (d *Service) ScaleService(ctx context.Context, id string, replicas uint64) 
 	return scaler.ScaleService(ctx, id, replicas)
 }
 
+func (d *Service) UpdateService(ctx context.Context, id string, check bool) error {
+	return d.client.UpdateService(ctx, id, check)
+}
+
 func (d *Service) InspectNetwork(ctx context.Context, name string) (container.Network, error) {
 	inspector, ok := d.client.(container.ResourceInspector)
 	if !ok {
@@ -558,110 +596,21 @@ func (d *Service) SubscribeContainersStarted(ctx context.Context, containers cha
 }
 
 func (d *Service) Attach(ctx context.Context, c container.Container, events container.ExecEventReader, stdout io.Writer) error {
-	cancelCtx, cancel := context.WithCancel(ctx)
-	session, err := d.client.ContainerAttach(cancelCtx, c.ID)
-	if err != nil {
-		cancel()
-		return err
+	copyOutput := container.CopyRaw(stdout)
+	if !c.Tty {
+		copyOutput = func(r io.Reader) error {
+			_, err := stdcopy.StdCopy(stdout, stdout, r)
+			return err
+		}
 	}
-
-	var wg sync.WaitGroup
-
-	wg.Go(func() {
-	loop:
-		for {
-			event, err := events.ReadEvent()
-			if err != nil {
-				if err != io.EOF {
-					log.Error().Err(err).Msg("error while reading event")
-				}
-				break
-			}
-
-			switch event.Type {
-			case "userinput":
-				if _, err := session.Writer.Write([]byte(event.Data)); err != nil {
-					log.Error().Err(err).Msg("error while writing to container")
-					break loop
-				}
-			case "resize":
-				if err := session.Resize(event.Width, event.Height); err != nil {
-					log.Error().Err(err).Msg("error while resizing terminal")
-				}
-			default:
-				log.Warn().Str("type", event.Type).Msg("unknown event type")
-			}
-		}
-		cancel()
-		session.Writer.Close()
-	})
-
-	wg.Go(func() {
-		if c.Tty {
-			if _, err := io.Copy(stdout, session.Reader); err != nil {
-				log.Error().Err(err).Msg("error while writing to ws")
-			}
-		} else {
-			if _, err := stdcopy.StdCopy(stdout, stdout, session.Reader); err != nil {
-				log.Error().Err(err).Msg("error while writing to ws")
-			}
-		}
-		cancel()
-	})
-
-	wg.Wait()
-
-	return nil
+	return container.RunSession(ctx, func(ctx context.Context) (*container.ExecSession, error) {
+		return d.client.ContainerAttach(ctx, c.ID)
+	}, events, copyOutput)
 }
 
 func (d *Service) Exec(ctx context.Context, c container.Container, cmd []string, events container.ExecEventReader, stdout io.Writer) error {
-	cancelCtx, cancel := context.WithCancel(ctx)
-	session, err := d.client.ContainerExec(cancelCtx, c.ID, cmd)
-	if err != nil {
-		cancel()
-		return err
-	}
-
-	var wg sync.WaitGroup
-
-	wg.Go(func() {
-	loop:
-		for {
-			event, err := events.ReadEvent()
-			if err != nil {
-				if err != io.EOF {
-					log.Error().Err(err).Msg("error while reading event")
-				}
-				break
-			}
-
-			switch event.Type {
-			case "userinput":
-				if _, err := session.Writer.Write([]byte(event.Data)); err != nil {
-					log.Error().Err(err).Msg("error while writing to container")
-					break loop
-				}
-			case "resize":
-				if err := session.Resize(event.Width, event.Height); err != nil {
-					log.Error().Err(err).Msg("error while resizing terminal")
-				}
-			default:
-				log.Warn().Str("type", event.Type).Msg("unknown event type")
-			}
-		}
-		cancel()
-		session.Writer.Close()
-	})
-
-	wg.Go(func() {
-		// TTY mode outputs raw bytes without Docker's multiplexing headers.
-		if _, err := io.Copy(stdout, session.Reader); err != nil {
-			log.Error().Err(err).Msg("error while writing to ws")
-		}
-		cancel()
-	})
-
-	wg.Wait()
-
-	return nil
+	// TTY mode outputs raw bytes without Docker's multiplexing headers.
+	return container.RunSession(ctx, func(ctx context.Context) (*container.ExecSession, error) {
+		return d.client.ContainerExec(ctx, c.ID, cmd)
+	}, events, container.CopyRaw(stdout))
 }

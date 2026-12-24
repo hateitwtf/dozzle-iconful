@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/amir20/dozzle/internal/container"
+	"github.com/amir20/dozzle/internal/container/docker/swap"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/api/types/swarm"
 	"github.com/stretchr/testify/assert"
@@ -38,9 +39,10 @@ func swarmFake() *fakeDocker {
 }
 
 func TestTaskImageRef(t *testing.T) {
-	assert.Equal(t, "amir20/dozzle:main", taskImageRef("amir20/dozzle:main@sha256:abc"))
-	assert.Equal(t, "amir20/dozzle:main", taskImageRef("amir20/dozzle:main"))
-	assert.Equal(t, "localhost:5000/dozzle:latest", taskImageRef("localhost:5000/dozzle:latest@sha256:abc"))
+	assert.Equal(t, "amir20/dozzle:main", swap.TaskImageRef("amir20/dozzle:main@sha256:abc"))
+	assert.Equal(t, "amir20/dozzle:main", swap.TaskImageRef("amir20/dozzle:main"))
+	assert.Equal(t, "localhost:5000/dozzle:latest", swap.TaskImageRef("localhost:5000/dozzle:latest@sha256:abc"))
+	assert.Equal(t, "localhost:5000/dozzle@sha256:abc", swap.TaskImageRef("localhost:5000/dozzle@sha256:abc"), "nobody named a tag to follow")
 }
 
 func TestSwarmPrimary(t *testing.T) {
@@ -50,23 +52,26 @@ func TestSwarmPrimary(t *testing.T) {
 	assert.True(t, SwarmPrimary(map[string]string{}), "no task name is not a replica")
 }
 
-func TestSupportSwarm(t *testing.T) {
+func TestSwarmReason(t *testing.T) {
 	f := swarmFake()
-	ok, reason, img := support(context.Background(), f, selfID)
-	assert.True(t, ok, reason)
-	assert.Equal(t, "amir20/dozzle:latest", img, "the digest swarm pinned the task to is dropped, so the tag does not read as pinned")
+	assert.Empty(t, swarmReason(t.Context(), f, serviceID))
+	assert.Equal(t, ReasonSwarmWorker, swarmReason(t.Context(), f, ""))
+
+	f.service.Spec.Labels = map[string]string{swap.StackImageLabel: "amir20/dozzle:latest"}
+	assert.Empty(t, swarmReason(t.Context(), f, serviceID))
+	f.service.Spec.Labels[swap.StackImageLabel] = "amir20/dozzle:latest@sha256:abc"
+	assert.Equal(t, ReasonPinnedStack, swarmReason(t.Context(), f, serviceID))
 
 	f.service = nil
-	ok, reason, _ = support(context.Background(), f, selfID)
-	assert.False(t, ok)
-	assert.Equal(t, ReasonSwarmWorker, reason)
+	assert.Equal(t, ReasonSwarmWorker, swarmReason(t.Context(), f, serviceID))
+}
 
-	f = swarmFake()
-	self := f.containers[selfID]
-	self.Config.Image = "amir20/dozzle:v8.12.0@sha256:abc"
-	f.containers[selfID] = self
-	_, reason, _ = support(context.Background(), f, selfID)
-	assert.Equal(t, ReasonPinnedTag, reason, "a version tag is still pinned once the digest is dropped")
+func TestStartSwarmKeepsAPinnedStackImage(t *testing.T) {
+	f := swarmFake()
+	f.service.Spec.Labels = map[string]string{swap.StackImageLabel: "amir20/dozzle:latest@sha256:abc"}
+	_, err := start(t.Context(), f, selfID, func(container.UpdateProgress) {})
+	require.ErrorIs(t, err, container.ErrServicePinned)
+	assert.Empty(t, f.serviceUpdates)
 }
 
 func TestStartSwarmUpdatesTheService(t *testing.T) {

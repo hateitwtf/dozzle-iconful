@@ -22,10 +22,11 @@ type service struct {
 
 	// The last config the hub pushed, replayed when the agent reconnects: an
 	// agent recreated without a persistent /data comes back with none.
-	configMu sync.Mutex
-	notif    *notificationConfig
-	cloud    *types.CloudConfig
-	cloudSet bool
+	configMu     sync.Mutex
+	notif        *notificationConfig
+	cloud        *types.CloudConfig
+	cloudVersion *int64
+	cloudSet     bool
 	// Set when any stream drops, claimed by the first events stream to reopen,
 	// so one reconnect resends once however many tabs are subscribed.
 	needsResync atomic.Bool
@@ -34,6 +35,7 @@ type service struct {
 type notificationConfig struct {
 	subscriptions []types.SubscriptionConfig
 	dispatchers   []types.DispatcherConfig
+	version       *int64
 }
 
 func NewService(client *Client) ClientService {
@@ -142,6 +144,10 @@ func (a *service) ScaleService(ctx context.Context, id string, replicas uint64) 
 	return a.client.ScaleService(ctx, id, replicas)
 }
 
+func (a *service) UpdateService(ctx context.Context, id string, check bool) error {
+	return a.client.UpdateService(ctx, id, check)
+}
+
 func (a *service) InspectNetwork(ctx context.Context, name string) (container.Network, error) {
 	return a.client.InspectNetwork(ctx, name)
 }
@@ -167,52 +173,9 @@ func (a *service) CheckImageUpdate(ctx context.Context, c container.Container, f
 }
 
 func (a *service) Attach(ctx context.Context, c container.Container, events container.ExecEventReader, stdout io.Writer) error {
-	cancelCtx, cancel := context.WithCancel(ctx)
-	session, err := a.client.ContainerAttach(cancelCtx, c.ID)
-	if err != nil {
-		cancel()
-		return err
-	}
-
-	var wg sync.WaitGroup
-
-	wg.Go(func() {
-		defer session.Writer.Close()
-		defer cancel()
-
-	loop:
-		for {
-			event, err := events.ReadEvent()
-			if err != nil {
-				if err != io.EOF {
-					log.Error().Err(err).Msg("error reading event")
-				}
-				break
-			}
-
-			switch event.Type {
-			case "userinput":
-				if _, err := session.Writer.Write([]byte(event.Data)); err != nil {
-					log.Error().Err(err).Msg("error writing to container")
-					break loop
-				}
-			case "resize":
-				if err := session.Resize(event.Width, event.Height); err != nil {
-					log.Error().Err(err).Msg("error resizing terminal")
-				}
-			}
-		}
-	})
-
-	wg.Go(func() {
-		defer cancel()
-		if _, err := io.Copy(stdout, session.Reader); err != nil {
-			log.Error().Err(err).Msg("error copying stdout")
-		}
-	})
-
-	wg.Wait()
-	return nil
+	return container.RunSession(ctx, func(ctx context.Context) (*container.ExecSession, error) {
+		return a.client.ContainerAttach(ctx, c.ID)
+	}, events, container.CopyRaw(stdout))
 }
 
 func (a *service) Exec(ctx context.Context, c container.Container, cmd []string, events container.ExecEventReader, stdout io.Writer) error {
@@ -220,18 +183,18 @@ func (a *service) Exec(ctx context.Context, c container.Container, cmd []string,
 }
 
 // Held across store and send, so a resync can never send an older config after a newer one.
-func (a *service) UpdateNotificationConfig(ctx context.Context, subscriptions []types.SubscriptionConfig, dispatchers []types.DispatcherConfig) error {
+func (a *service) UpdateNotificationConfig(ctx context.Context, subscriptions []types.SubscriptionConfig, dispatchers []types.DispatcherConfig, version *int64) error {
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
-	a.notif = &notificationConfig{subscriptions: subscriptions, dispatchers: dispatchers}
-	return a.client.UpdateNotificationConfig(ctx, subscriptions, dispatchers)
+	a.notif = &notificationConfig{subscriptions: subscriptions, dispatchers: dispatchers, version: version}
+	return a.client.UpdateNotificationConfig(ctx, subscriptions, dispatchers, version)
 }
 
-func (a *service) UpdateCloudConfig(ctx context.Context, cloudConfig *types.CloudConfig) error {
+func (a *service) UpdateCloudConfig(ctx context.Context, cloudConfig *types.CloudConfig, version *int64) error {
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
-	a.cloud, a.cloudSet = cloudConfig, true
-	return a.client.UpdateCloudConfig(ctx, cloudConfig)
+	a.cloud, a.cloudVersion, a.cloudSet = cloudConfig, version, true
+	return a.client.UpdateCloudConfig(ctx, cloudConfig, version)
 }
 
 // resyncConfig re-sends the last pushed config. Nothing pushed yet means the
@@ -245,13 +208,13 @@ func (a *service) resyncConfig() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if a.notif != nil {
-		if err := a.client.UpdateNotificationConfig(ctx, a.notif.subscriptions, a.notif.dispatchers); err != nil {
+		if err := a.client.UpdateNotificationConfig(ctx, a.notif.subscriptions, a.notif.dispatchers, a.notif.version); err != nil {
 			a.needsResync.Store(true)
 			log.Warn().Err(err).Str("endpoint", a.client.endpoint).Msg("could not resync notification config to agent")
 		}
 	}
 	if a.cloudSet {
-		if err := a.client.UpdateCloudConfig(ctx, a.cloud); err != nil {
+		if err := a.client.UpdateCloudConfig(ctx, a.cloud, a.cloudVersion); err != nil {
 			a.needsResync.Store(true)
 			log.Warn().Err(err).Str("endpoint", a.client.endpoint).Msg("could not resync cloud config to agent")
 		}

@@ -9,7 +9,6 @@ import (
 	"github.com/amir20/dozzle/internal/container"
 	"github.com/amir20/dozzle/internal/container/docker/swap"
 	"github.com/amir20/dozzle/internal/imagecheck"
-	dcontainer "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/swarm"
 	"github.com/moby/moby/client"
 	"github.com/rs/zerolog/log"
@@ -26,33 +25,14 @@ const (
 	// ReasonSwarmWorker means Dozzle is a swarm task on a worker node. Only a
 	// manager can update a service, and a worker's engine refuses the call.
 	ReasonSwarmWorker = "swarm-worker"
+	// ReasonPinnedStack means the stack file names a digest, see swap.StackPinned.
+	ReasonPinnedStack = "pinned-stack"
 )
 
 // recentServiceUpdate is how long after a service was last updated another
 // update to the same image is treated as a duplicate. Every task of a global
 // service, or several replicas, can reach the scheduled minute together.
 const recentServiceUpdate = 10 * time.Minute
-
-// taskImageRef is the reference a swarm task should be updated to. Swarm
-// usually resolves the tag to a digest when it deploys, so the task's image
-// reads amir20/dozzle:latest@sha256:... and would look pinned. The service
-// follows the tag, so the digest is dropped and the manager resolves it again.
-func taskImageRef(ref string) string {
-	if at := strings.Index(ref, "@"); at > 0 {
-		return ref[:at]
-	}
-	return ref
-}
-
-// SelfRef is the reference to pull and compare for a container, whether it is
-// a plain container or a swarm task.
-func SelfRef(cfg *dcontainer.Config) string {
-	ref := swap.ImageRef(cfg)
-	if cfg != nil && SwarmTask(cfg.Labels) {
-		return taskImageRef(ref)
-	}
-	return ref
-}
 
 // SwarmPrimary reports whether this task should be the one that runs the
 // schedule. A replicated service's tasks are named service.slot.id, and only
@@ -91,13 +71,16 @@ func updateService(ctx context.Context, cli dockerAPI, serviceID, ref string, pr
 		return fail("service update failed: %w", err)
 	}
 	svc := result.Service
+	if swap.StackPinned(svc.Spec.Labels) {
+		return fail("service update failed: %w", container.ErrServicePinned)
+	}
 	if svc.UpdateStatus != nil && svc.UpdateStatus.State == swarm.UpdateStateUpdating {
 		return fail("an update of this service is already in progress")
 	}
 	if svc.Spec.TaskTemplate.ContainerSpec == nil {
 		return fail("service update failed: service has no container spec")
 	}
-	if taskImageRef(svc.Spec.TaskTemplate.ContainerSpec.Image) == ref && time.Since(svc.UpdatedAt) < recentServiceUpdate {
+	if swap.TaskImageRef(svc.Spec.TaskTemplate.ContainerSpec.Image) == ref && time.Since(svc.UpdatedAt) < recentServiceUpdate {
 		log.Info().Str("service", serviceID).Time("updatedAt", svc.UpdatedAt).Msg("self-update: service was updated moments ago, not starting another rollout")
 		progress(container.UpdateProgress{Status: container.UpdateDone})
 		return true, nil
@@ -122,23 +105,27 @@ func SwarmServiceID(labels map[string]string) string {
 	return labels[container.SwarmServiceIDLabel]
 }
 
-// SwarmManager reports whether the local engine can update the service, i.e.
-// whether it is a manager.
-func SwarmManager(ctx context.Context, serviceID string) bool {
+// SwarmReason is why the service cannot be updated from here, or "" when it can.
+func SwarmReason(ctx context.Context, serviceID string) string {
 	cli, err := newClient(ctx)
 	if err != nil {
-		return false
+		return ReasonSwarmWorker
 	}
 	defer cli.Close()
-	return swarmManager(ctx, cli, serviceID)
+	return swarmReason(ctx, cli, serviceID)
 }
 
-// swarmManager reports whether this engine can update services, i.e. whether
-// it is a manager. A worker answers a service inspect with an error.
-func swarmManager(ctx context.Context, cli dockerAPI, serviceID string) bool {
+// swarmReason takes any failed inspect for a worker, whose engine refuses it.
+func swarmReason(ctx context.Context, cli dockerAPI, serviceID string) string {
 	if serviceID == "" {
-		return false
+		return ReasonSwarmWorker
 	}
-	_, err := cli.ServiceInspect(ctx, serviceID, client.ServiceInspectOptions{})
-	return err == nil
+	result, err := cli.ServiceInspect(ctx, serviceID, client.ServiceInspectOptions{})
+	if err != nil {
+		return ReasonSwarmWorker
+	}
+	if swap.StackPinned(result.Service.Spec.Labels) {
+		return ReasonPinnedStack
+	}
+	return ""
 }

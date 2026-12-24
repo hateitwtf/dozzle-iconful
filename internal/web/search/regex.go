@@ -125,7 +125,7 @@ func (pm *PatternMatcher) markMapAny(fields container.Fields[any]) bool {
 			}
 
 		case int, float64, bool:
-			formatted := fmt.Sprintf("%v", value)
+			formatted := fmt.Sprintf("%v", container.ReadableNumbers(value))
 			if pm.Regex.MatchString(formatted) {
 				fields[i].Value = pm.Regex.ReplaceAllString(formatted, pm.MarkerStart+"$0"+pm.MarkerEnd)
 				found = true
@@ -159,7 +159,7 @@ func (pm *PatternMatcher) markMap(data map[string]any) bool {
 			}
 
 		case int, float64, bool:
-			formatted := fmt.Sprintf("%v", value)
+			formatted := fmt.Sprintf("%v", container.ReadableNumbers(value))
 			if pm.Regex.MatchString(formatted) {
 				data[key] = pm.Regex.ReplaceAllString(formatted, pm.MarkerStart+"$0"+pm.MarkerEnd)
 				found = true
@@ -193,13 +193,21 @@ func (pm *PatternMatcher) markArray(data []any) bool {
 				data[i] = replaced
 			}
 		case int, float64, bool:
-			formatted := fmt.Sprintf("%v", value)
+			formatted := fmt.Sprintf("%v", container.ReadableNumbers(value))
 			if pm.Regex.MatchString(formatted) {
 				data[i] = pm.Regex.ReplaceAllString(formatted, pm.MarkerStart+"$0"+pm.MarkerEnd)
 				found = true
 			}
 		case []any:
 			if pm.markArray(value) {
+				found = true
+			}
+		case container.Fields[any]:
+			if pm.markMapAny(value) {
+				found = true
+			}
+		case container.Fields[string]:
+			if pm.markMapString(value) {
 				found = true
 			}
 		case map[string]any:

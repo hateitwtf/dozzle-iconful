@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/amir20/dozzle/internal/container"
 	dcontainer "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/api/types/mount"
@@ -35,10 +36,39 @@ func ImageRef(cfg *dcontainer.Config) string {
 	if cfg == nil {
 		return ""
 	}
+	if cfg.Labels[container.SwarmServiceNameLabel] != "" {
+		return TaskImageRef(cfg.Image)
+	}
 	if ref := cfg.Labels[ImageRefLabel]; ref != "" && IsImageID(cfg.Image) {
 		return ref
 	}
 	return cfg.Image
+}
+
+// StackImageLabel is on every service `docker stack deploy` makes.
+const StackImageLabel = "com.docker.stack.image"
+
+// TaskImageRef is the reference a swarm task follows. Swarm resolves the tag to a
+// digest when it deploys, so a task's image reads nginx:latest@sha256:... and would
+// look pinned. A digest without a tag was written by hand and stays.
+func TaskImageRef(ref string) string {
+	name, _, found := strings.Cut(ref, "@")
+	if !found || !HasTag(name) {
+		return ref
+	}
+	return name
+}
+
+// StackPinned reports whether a service's stack file names a digest, so the next deploy
+// would undo an update. The label is what the file says, before swarm resolves the tag.
+func StackPinned(serviceLabels map[string]string) bool {
+	return strings.Contains(serviceLabels[StackImageLabel], "@")
+}
+
+// HasTag reports whether name, without a digest, names a tag. The colon of a registry
+// port comes before a slash.
+func HasTag(name string) bool {
+	return strings.LastIndex(name, ":") > strings.LastIndex(name, "/")
 }
 
 // OldName is the name the outgoing container is renamed to while its

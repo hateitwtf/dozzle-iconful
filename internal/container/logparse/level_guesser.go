@@ -23,7 +23,7 @@ var logLevels = [][]string{
 	{"info", "inf", "information", "notice", "note"},
 	{"debug", "dbg", "dbug"},
 	{"trace", "trce", "verbose", "ver", "vbs", "tracedebug", "heavydebug"},
-	{"fatal", "sev", "severe", "crit", "critical"},
+	{"fatal", "sev", "severe", "crit", "critical", "emerg"},
 }
 
 // aliasToCanonical maps every alias to its canonical level name.
@@ -34,6 +34,16 @@ var aliasToCanonical = map[string]string{}
 // "PANIC" is Postgres's worst level, but a Go "recovered from panic: ... error:"
 // is an error, not two levels.
 var upperOnlyLevels = map[string]string{"LOG": "info", "PANIC": "fatal"}
+
+// taggedOnlyLevels are the syslog severities above critical that are also
+// everyday words. They only count as a level field ("severity":"ALERT"), as a
+// bracketed tag (nginx "[alert] 1#1: ...") or in a monologHeader.
+var taggedOnlyLevels = map[string]string{"alert": "fatal", "emergency": "fatal"}
+
+// taggedOnlyBracket matches a taggedOnlyLevels word in brackets. "[alert]" can
+// also name a component, so it is read only when nothing else on the line looks
+// like a level: "[INFO] [alert] rule evaluated" is info.
+var taggedOnlyBracket = regexp.MustCompile(`(?i)\[ ?(` + strings.Join(slices.Sorted(maps.Keys(taggedOnlyLevels)), "|") + `) ?\]`)
 
 // levelMatcher extracts a canonical log level from a line. re must expose a
 // single capture group holding the level alias, or a single-letter code when
@@ -47,7 +57,8 @@ type levelMatcher struct {
 // level, highest confidence first:
 //
 //  1. ^<level>     start-of-line prefix: "ERROR: ...", "INF ...", "E0806 14:55:55.980915 ...",
-//     "[09:58:00 ERR] ...", "[2026-10-25 06:44:27] WARNING[1]: ..."
+//     "[09:58:00 ERR] ...", "[2026-10-25 06:44:27] WARNING[1]: ...",
+//     "[2026-12-23 07:00:00] production.ERROR: ..."
 //  2. [<level>]    bracketed tag / single-letter: "[ERROR]", "[E]"
 //  3. > <level>    signale/consola marker: "› ℹ  info      started"
 //  4. <tag>:<level> structured prefix: "Zigbee2MQTT:info ", "::INFO::", "[1]: INFO " (a gap only before upper-case)
@@ -57,8 +68,8 @@ type levelMatcher struct {
 // so a real level prefix at the front of the line always beats a level word
 // buried in the message body. Within a tier, two different levels mean the line
 // is ambiguous and we return "unknown" rather than guess. Level severity is
-// deliberately never a tie-breaker. If no tier matches, midLineMatchers get the
-// last word.
+// deliberately never a tie-breaker. If no tier matches, midLineMatchers are
+// tried, then taggedOnlyBracket.
 var levelTiers [][]levelMatcher
 
 // midLineMatchers find a level word somewhere inside the line:
@@ -115,6 +126,16 @@ func bracketedHeader(joined string) *regexp.Regexp {
 func asteriskHeader(joined string) *regexp.Regexp {
 	return regexp.MustCompile(`(?i)^\[[^\]]*\d\]\s+(` + joined + `)\[\d+\](?:\[[^\]]+\])?:`)
 }
+
+// monologHeader matches the line format of PHP's Monolog, which Laravel and
+// Symfony log with. The level is glued to the channel name:
+//
+//	[2026-12-23 07:00:00] production.ERROR: Undefined variable $order
+//	[2026-12-23T07:00:00.123456+00:00] app.INFO: Matched route "home". [] []
+//
+// The timestamp is optional because parsePrefixedJSON strips one that repeats
+// Docker's before it guesses.
+var monologHeader = regexp.MustCompile(`^(?:\[\d[^\]]*\]\s+)?[\w-]+\.(DEBUG|INFO|NOTICE|WARNING|ERROR|CRITICAL|ALERT|EMERGENCY):\s`)
 
 var timestampRegex = regexp.MustCompile(`^(?:\d{4}[-/]\d{2}[-/]\d{2}(?:[T ](?:\d{2}:\d{2}:\d{2}(?:[.,]\d+)?Z?|\d{2}:\d{2}(?:AM|PM)))?\s+)`)
 
@@ -194,6 +215,35 @@ func otelSeverityText(s string) string {
 	return "unknown"
 }
 
+// mongoSeverities maps the severity codes of MongoDB's structured logs (4.4 and
+// later), where the level sits in a one-letter key:
+//
+//	{"t":{"$date":"..."},"s":"I","c":"NETWORK","id":22943,"ctx":"listener","msg":"..."}
+//
+// See https://www.mongodb.com/docs/manual/reference/log-messages/#severity
+var mongoSeverities = map[string]string{
+	"F": "fatal", "E": "error", "W": "warn", "I": "info",
+	"D1": "debug", "D2": "debug", "D3": "debug", "D4": "debug", "D5": "debug",
+}
+
+// mongoLevel returns the level of a MongoDB log line, or "unknown". The key "s"
+// means other things elsewhere, so the component and context keys that MongoDB
+// always writes next to it are required too.
+func mongoLevel(fields container.Fields[any]) string {
+	severity, _ := fields.Get("s")
+	s, _ := severity.(string)
+	level, ok := mongoSeverities[s]
+	if !ok {
+		return "unknown"
+	}
+	for _, key := range []string{"c", "ctx"} {
+		if v, _ := fields.Get(key); v == nil {
+			return "unknown"
+		}
+	}
+	return level
+}
+
 func init() {
 	SupportedLogLevels = make(map[string]struct{}, len(logLevels)+1)
 	var aliases []string
@@ -220,6 +270,7 @@ func init() {
 			{re: klogPrefix, single: true},
 			{re: bracketedHeader(joined)},
 			{re: asteriskHeader(joined)},
+			{re: monologHeader},
 		},
 		{
 			{re: regexp.MustCompile(`(?i)\[ ?(` + joined + `) ?\]`)},
@@ -280,6 +331,7 @@ func guessLogLevel(logEvent *container.LogEvent) string {
 				}
 			}
 		}
+		return mongoLevel(value)
 
 	case container.Fields[string]:
 		if value == nil {
@@ -363,6 +415,11 @@ func guessFromString(value string) string {
 			level, first = found, at
 		}
 	}
+	if first < 0 {
+		if match := taggedOnlyBracket.FindStringSubmatch(value); match != nil {
+			return taggedOnlyLevels[strings.ToLower(match[1])]
+		}
+	}
 	return level
 }
 
@@ -373,6 +430,9 @@ func (m levelMatcher) canonical(word string) string {
 		return singleLetterToLevel[word[0]]
 	}
 	if level, ok := upperOnlyLevels[word]; ok {
+		return level
+	}
+	if level, ok := taggedOnlyLevels[strings.ToLower(word)]; ok {
 		return level
 	}
 	return aliasToCanonical[strings.ToLower(word)]
@@ -387,6 +447,9 @@ func normalizeLogLevel(level string) string {
 	// A level field cannot be prose, so the upper-case-only words count in any
 	// case here: zerolog and logrus both have a "panic" level.
 	if canonical, ok := upperOnlyLevels[strings.ToUpper(level)]; ok {
+		return canonical
+	}
+	if canonical, ok := taggedOnlyLevels[level]; ok {
 		return canonical
 	}
 	if _, ok := SupportedLogLevels[level]; ok {

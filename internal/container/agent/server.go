@@ -14,6 +14,7 @@ import (
 	"github.com/amir20/dozzle/internal/container"
 	"github.com/amir20/dozzle/internal/container/agent/pb"
 	"github.com/amir20/dozzle/internal/imagecheck"
+	"github.com/amir20/dozzle/internal/notification"
 	"github.com/amir20/dozzle/internal/notification/dispatcher"
 	"github.com/amir20/dozzle/types"
 	"github.com/rs/zerolog/log"
@@ -36,6 +37,9 @@ type NotificationConfigHandler interface {
 	SetCloudStreamLogs(enabled *bool)
 	ClearCloudDispatcher()
 	GetNotificationStats() []types.SubscriptionStats
+	// ApplyConfig runs apply unless what this process holds should stay. version
+	// is as in the request, and empty says the sender has nothing configured.
+	ApplyConfig(kind notification.ConfigKind, version *int64, empty bool, apply func() error) error
 }
 
 // ClientService is the interface for container operations used by the agent server
@@ -327,6 +331,7 @@ func (s *server) HostInfo(ctx context.Context, in *pb.HostInfoRequest) (*pb.Host
 		DockerVersion:   host.DockerVersion,
 		Runtime:         host.Runtime,
 		AgentVersion:    s.version,
+		ConfigVersions:  true,
 		ActionsDisabled: s.restrictions.DisableActions,
 		ShellDisabled:   s.restrictions.DisableShell,
 	}
@@ -418,6 +423,46 @@ func (s *server) ScaleService(ctx context.Context, req *pb.ScaleServiceRequest) 
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 	return &pb.ScaleServiceResponse{}, nil
+}
+
+func (s *server) UpdateService(ctx context.Context, req *pb.UpdateServiceRequest) (_ *pb.UpdateServiceResponse, err error) {
+	defer func() { audit(ctx, "update service", req.Id, err) }()
+	if s.restrictions.DisableActions {
+		return nil, errActionsDisabled
+	}
+	return s.updateService(ctx, req.Id, false)
+}
+
+// CheckServiceUpdate changes nothing, so it answers with actions off too.
+func (s *server) CheckServiceUpdate(ctx context.Context, req *pb.UpdateServiceRequest) (*pb.UpdateServiceResponse, error) {
+	return s.updateService(ctx, req.Id, true)
+}
+
+func (s *server) updateService(ctx context.Context, id string, check bool) (*pb.UpdateServiceResponse, error) {
+	updater, ok := s.service.(container.ServiceUpdater)
+	if !ok {
+		return nil, status.Error(codes.FailedPrecondition, container.ErrNotSwarmManager.Error())
+	}
+	if err := updater.UpdateService(ctx, id, check); err != nil {
+		return nil, updateError(err)
+	}
+	return &pb.UpdateServiceResponse{}, nil
+}
+
+// updateError has the client tell a host that is no swarm manager from a failure.
+func updateError(err error) error {
+	if errors.Is(err, container.ErrNotSwarmManager) {
+		return status.Error(codes.FailedPrecondition, err.Error())
+	}
+	if errors.Is(err, container.ErrServicePinned) {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		// As a plain timeout it would read as a host that did not answer, and another
+		// manager would be asked to roll the service again.
+		return status.Error(codes.Internal, err.Error())
+	}
+	return err
 }
 
 func (s *server) InspectNetwork(ctx context.Context, req *pb.InspectNetworkRequest) (*pb.InspectNetworkResponse, error) {
@@ -575,7 +620,7 @@ func sendUpdateProgress(progressCh <-chan container.UpdateProgress, errCh <-chan
 		}
 	}
 
-	return <-errCh
+	return updateError(<-errCh)
 }
 
 func (s *server) CheckImageUpdate(ctx context.Context, req *pb.CheckImageUpdateRequest) (*pb.CheckImageUpdateResponse, error) {
@@ -748,17 +793,30 @@ func (s *server) UpdateNotificationConfig(ctx context.Context, req *pb.UpdateNot
 	}
 
 	// Call the handler (handler is responsible for persisting if needed)
-	if err := s.notificationConfigHandler.HandleNotificationConfig(subscriptions, dispatchers); err != nil {
+	empty := len(subscriptions) == 0 && len(dispatchers) == 0
+	if err := s.notificationConfigHandler.ApplyConfig(notification.RulesConfig, req.Version, empty, func() error {
+		if err := s.notificationConfigHandler.HandleNotificationConfig(subscriptions, dispatchers); err != nil {
+			return err
+		}
+		log.Info().Int("subscriptions", len(subscriptions)).Int("dispatchers", len(dispatchers)).Msg("Updated notification config from main server")
+		return nil
+	}); err != nil {
 		log.Error().Err(err).Msg("Failed to handle notification config")
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 
-	log.Info().Int("subscriptions", len(subscriptions)).Int("dispatchers", len(dispatchers)).Msg("Updated notification config from main server")
 	return &pb.UpdateNotificationConfigResponse{}, nil
 }
 
 func (s *server) UpdateCloudConfig(ctx context.Context, req *pb.UpdateCloudConfigRequest) (*pb.UpdateCloudConfigResponse, error) {
-	if cc := req.CloudConfig; cc != nil && cc.ApiKey != "" {
+	cc := req.CloudConfig
+	empty := cc == nil || cc.ApiKey == ""
+	err := s.notificationConfigHandler.ApplyConfig(notification.CloudLinkConfig, req.Version, empty, func() error {
+		if empty {
+			s.notificationConfigHandler.ClearCloudDispatcher()
+			log.Info().Msg("Cleared cloud config from main server")
+			return nil
+		}
 		var expiresAt *time.Time
 		if cc.ExpiresAt != nil {
 			t := cc.ExpiresAt.AsTime()
@@ -766,17 +824,22 @@ func (s *server) UpdateCloudConfig(ctx context.Context, req *pb.UpdateCloudConfi
 		}
 		d, err := dispatcher.NewCloudDispatcher("Dozzle Cloud", cc.ApiKey, cc.Prefix, expiresAt)
 		if err != nil {
-			log.Error().Err(err).Msg("Failed to create cloud dispatcher from broadcast config")
-			return nil, status.Error(codes.Internal, err.Error())
+			return err
 		}
 		s.notificationConfigHandler.SetCloudDispatcher(d)
 		// After SetCloudDispatcher, which rebuilds the stored config from the
 		// dispatcher and so cannot carry this itself.
 		s.notificationConfigHandler.SetCloudStreamLogs(cc.StreamLogs)
 		log.Info().Msg("Updated cloud config from main server")
-	} else {
-		s.notificationConfigHandler.ClearCloudDispatcher()
-		log.Info().Msg("Cleared cloud config from main server")
+		return nil
+	})
+	if err != nil {
+		log.Error().Err(err).Msg("Failed to apply cloud config from broadcast")
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	// Agents serve no chat, so only a swarm node has a use for it.
+	if node, ok := s.notificationConfigHandler.(interface{ MergeUserRefSecret(string) }); ok && !empty {
+		node.MergeUserRefSecret(req.UserRefSecret)
 	}
 	return &pb.UpdateCloudConfigResponse{}, nil
 }

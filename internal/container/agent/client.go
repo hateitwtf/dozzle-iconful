@@ -491,6 +491,7 @@ func (c *Client) Host(ctx context.Context) (container.Host, error) {
 		DockerVersion:   info.Host.DockerVersion,
 		Runtime:         info.Host.Runtime,
 		AgentVersion:    info.Host.AgentVersion,
+		ConfigVersions:  info.Host.ConfigVersions,
 		Group:           c.group,
 		ActionsDisabled: info.Host.ActionsDisabled,
 		ShellDisabled:   info.Host.ShellDisabled,
@@ -551,12 +552,32 @@ func (c *Client) ListReclaimable(ctx context.Context) (container.ReclaimableItem
 	return items, nil
 }
 
-// ScaleService maps the agent's refusals back to the container errors. An agent
-// that is unreachable, too old to know the call, or has actions disabled cannot
-// scale either, so it reads as not a manager and the caller moves on to the next host: a worker
-// with actions off must not stand between the hub and a manager.
+// ScaleService maps the agent's refusals back to the container errors.
 func (c *Client) ScaleService(ctx context.Context, id string, replicas uint64) error {
 	_, err := c.client.ScaleService(ctx, &pb.ScaleServiceRequest{Id: id, Replicas: replicas})
+	if status.Code(err) == codes.InvalidArgument {
+		return container.ErrServiceNotReplicated
+	}
+	return managerError(err)
+}
+
+func (c *Client) UpdateService(ctx context.Context, id string, check bool) error {
+	call := c.client.UpdateService
+	if check {
+		call = c.client.CheckServiceUpdate
+	}
+	_, err := call(ctx, &pb.UpdateServiceRequest{Id: id})
+	if status.Code(err) == codes.InvalidArgument {
+		return container.ErrServicePinned
+	}
+	return managerError(err)
+}
+
+// managerError reads an agent's answer to a call only a swarm manager can do. An
+// agent that is unreachable, too old to know the call, or has actions disabled
+// cannot do it either, so it reads as not a manager and the caller moves on to the
+// next host: a worker with actions off must not stand between the hub and a manager.
+func managerError(err error) error {
 	switch status.Code(err) {
 	case codes.OK:
 		return nil
@@ -568,8 +589,6 @@ func (c *Client) ScaleService(ctx context.Context, id string, replicas uint64) e
 		// A node whose agent is down or restarting must not end the search
 		// before the manager is asked.
 		return fmt.Errorf("agent unreachable: %w: %w", container.ErrNotSwarmManager, err)
-	case codes.InvalidArgument:
-		return container.ErrServiceNotReplicated
 	}
 	return err
 }
@@ -645,7 +664,11 @@ func (c *Client) UpdateContainer(ctx context.Context, containerID string, progre
 	if err != nil {
 		return false, err
 	}
-	return receiveUpdateProgress(stream, progressCh, detach)
+	updated, err := receiveUpdateProgress(stream, progressCh, detach)
+	if status.Code(err) == codes.FailedPrecondition {
+		return updated, container.ErrNotSwarmManager
+	}
+	return updated, err
 }
 
 // swapStreamContext is the context an update or rollback stream runs under.
@@ -901,7 +924,7 @@ func (c *Client) closed() bool {
 	return c.conn.GetState() == connectivity.Shutdown
 }
 
-func (c *Client) UpdateNotificationConfig(ctx context.Context, subscriptions []types.SubscriptionConfig, dispatchers []types.DispatcherConfig) error {
+func (c *Client) UpdateNotificationConfig(ctx context.Context, subscriptions []types.SubscriptionConfig, dispatchers []types.DispatcherConfig, version *int64) error {
 	pbSubs := make([]*pb.NotificationSubscription, len(subscriptions))
 	for i, sub := range subscriptions {
 		pbSubs[i] = &pb.NotificationSubscription{
@@ -934,13 +957,15 @@ func (c *Client) UpdateNotificationConfig(ctx context.Context, subscriptions []t
 	_, err := c.client.UpdateNotificationConfig(ctx, &pb.UpdateNotificationConfigRequest{
 		Subscriptions: pbSubs,
 		Dispatchers:   pbDispatchers,
+		Version:       version,
 	})
 	return err
 }
 
-func (c *Client) UpdateCloudConfig(ctx context.Context, cloudConfig *types.CloudConfig) error {
-	req := &pb.UpdateCloudConfigRequest{}
+func (c *Client) UpdateCloudConfig(ctx context.Context, cloudConfig *types.CloudConfig, version *int64) error {
+	req := &pb.UpdateCloudConfigRequest{Version: version}
 	if cloudConfig != nil {
+		req.UserRefSecret = cloudConfig.UserRefSecret
 		req.CloudConfig = &pb.NotificationCloudConfig{
 			ApiKey:     cloudConfig.APIKey,
 			Prefix:     cloudConfig.Prefix,

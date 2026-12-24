@@ -40,6 +40,8 @@ type SwarmClientManager struct {
 type swarmPeer struct {
 	endpoint string
 	closer   io.Closer
+	// configVersions is Host.ConfigVersions, as of when the node was found.
+	configVersions bool
 }
 
 func localIPs() []string {
@@ -213,7 +215,7 @@ func (m *SwarmClientManager) RetryAndList() ([]container.ClientService, []error)
 		}
 
 		m.clients[r.host.ID] = r.service
-		m.peers[r.host.ID] = swarmPeer{endpoint: endpoints[i], closer: r.closer}
+		m.peers[r.host.ID] = swarmPeer{endpoint: endpoints[i], closer: r.closer, configVersions: r.host.ConfigVersions}
 		log.Info().Str("endpoint", endpoints[i]).Str("id", r.host.ID).Str("name", r.host.Name).Msg("added new swarm agent")
 		added = append(added, r.host)
 	}
@@ -247,7 +249,60 @@ func (m *SwarmClientManager) List() []container.ClientService {
 	return append(agents, clients...)
 }
 
+// isAgent reports whether client is a remote agent and not a node of this swarm.
+func (m *SwarmClientManager) isAgent(client container.ClientService) bool {
+	return slices.Contains(m.agentManager.List(), client)
+}
+
+// listWithVersions is List without the nodes that don't read config versions yet.
+func (m *SwarmClientManager) listWithVersions() []container.ClientService {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	clients := m.agentManager.List()
+	for id, peer := range m.peers {
+		if peer.configVersions {
+			clients = append(clients, m.clients[id])
+		}
+	}
+	return clients
+}
+
+// checksHost reports whether this node is the one that checks a host for image
+// updates: each node its own, and the node with the lowest id the agents, which
+// all of them are connected to.
+func (m *SwarmClientManager) checksHost(host string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	self := m.localClient.Host().ID
+	if host == self {
+		return true
+	}
+	if _, ok := m.clients[host]; ok {
+		return false
+	}
+	for id := range m.clients {
+		if id < self {
+			return false
+		}
+	}
+	return true
+}
+
+// Find looks for the nodes again when it does not know one. The load balancer can send
+// a page to a node that knows it and the page's next request to one that has not
+// found it yet, such as in the first minute after a deploy.
 func (m *SwarmClientManager) Find(id string) (container.ClientService, bool) {
+	client, ok := m.find(id)
+	if !ok {
+		m.RetryAndList()
+		client, ok = m.find(id)
+	}
+	return client, ok
+}
+
+func (m *SwarmClientManager) find(id string) (container.ClientService, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 

@@ -75,9 +75,9 @@ func TestBulkUpdate_SelfRunsLast(t *testing.T) {
 	}
 
 	u := newTestUpdater()
-	done, err := u.Start(services, "manual", "", "", nil)
+	started, err := u.Start(services, "manual", "", "", nil)
 	require.NoError(t, err)
-	waitDone(t, done)
+	waitDone(t, started.done)
 
 	assert.Equal(t, []string{"bbbbbbbbbbbb", "cccccccccccc", "aaaaaaaaaaaa"}, client.order)
 
@@ -100,9 +100,9 @@ func TestBulkUpdate_FailureDoesNotStopTheRest(t *testing.T) {
 	}
 
 	u := newTestUpdater()
-	done, err := u.Start(services, "manual", "", "", nil)
+	started, err := u.Start(services, "manual", "", "", nil)
 	require.NoError(t, err)
-	waitDone(t, done)
+	waitDone(t, started.done)
 
 	job, _ := u.snapshot(nil)
 	assert.Equal(t, "error", job.Items[0].Status)
@@ -120,9 +120,9 @@ func TestBulkUpdate_StoppedContainerRefused(t *testing.T) {
 	}
 
 	u := newTestUpdater()
-	done, err := u.Start(services, "manual", "", "", nil)
+	started, err := u.Start(services, "manual", "", "", nil)
 	require.NoError(t, err)
-	waitDone(t, done)
+	waitDone(t, started.done)
 
 	job, _ := u.snapshot(nil)
 	assert.Equal(t, "error", job.Items[0].Status)
@@ -141,9 +141,9 @@ func TestBulkUpdate_CheckOnlyRefused(t *testing.T) {
 	}
 
 	u := newTestUpdater()
-	done, err := u.Start(services, "manual", "", "", nil)
+	started, err := u.Start(services, "manual", "", "", nil)
 	require.NoError(t, err)
-	waitDone(t, done)
+	waitDone(t, started.done)
 
 	job, _ := u.snapshot(nil)
 	assert.Equal(t, "error", job.Items[0].Status)
@@ -162,9 +162,9 @@ func TestBulkUpdate_RolledBackStaysRolledBack(t *testing.T) {
 	}
 
 	u := newTestUpdater()
-	done, err := u.Start(services, "schedule", "", "", nil)
+	started, err := u.Start(services, "schedule", "", "", nil)
 	require.NoError(t, err)
-	waitDone(t, done)
+	waitDone(t, started.done)
 
 	job, _ := u.snapshot(nil)
 	assert.Equal(t, "rolled-back", job.Items[0].Status)
@@ -181,9 +181,9 @@ func TestBulkUpdate_SwarmServiceUpdatedOnce(t *testing.T) {
 	}
 
 	u := newTestUpdater()
-	done, err := u.Start(services, "manual", "", "", nil)
+	started, err := u.Start(services, "manual", "", "", nil)
 	require.NoError(t, err)
-	waitDone(t, done)
+	waitDone(t, started.done)
 
 	assert.Len(t, client.order, 1)
 }
@@ -192,7 +192,7 @@ func TestBulkUpdate_RejectsOverlap(t *testing.T) {
 	block := make(chan struct{})
 	client := &blockingClientService{release: block}
 	u := newTestUpdater()
-	done, err := u.Start([]*container.ContainerService{
+	started, err := u.Start([]*container.ContainerService{
 		container.NewContainerService(client, container.Container{ID: "bbbbbbbbbbbb", State: "running", Host: "local"}),
 	}, "manual", "", "", nil)
 	require.NoError(t, err)
@@ -203,18 +203,18 @@ func TestBulkUpdate_RejectsOverlap(t *testing.T) {
 	assert.ErrorIs(t, err, errBulkUpdateBusy)
 
 	close(block)
-	waitDone(t, done)
+	waitDone(t, started.done)
 }
 
 func TestBulkUpdate_SnapshotFiltersHidden(t *testing.T) {
 	client := &recordingClientService{}
 	u := newTestUpdater()
-	done, err := u.Start([]*container.ContainerService{
+	started, err := u.Start([]*container.ContainerService{
 		container.NewContainerService(client, container.Container{ID: "bbbbbbbbbbbb", State: "running", Host: "local", Name: "web"}),
 		container.NewContainerService(client, container.Container{ID: "cccccccccccc", State: "running", Host: "local", Name: "db"}),
 	}, "manual", "", "", nil)
 	require.NoError(t, err)
-	waitDone(t, done)
+	waitDone(t, started.done)
 
 	job, _ := u.snapshot(func(_ *bulkUpdateJob, item *bulkUpdateItem) bool { return item.Name == "db" })
 	require.Len(t, job.Items, 1)
@@ -238,9 +238,9 @@ func TestBulkUpdate_SwarmSelfServiceRunsLast(t *testing.T) {
 	}
 
 	u := newTestUpdater()
-	done, err := u.Start(services, "manual", "dozzle-svc", "", nil)
+	started, err := u.Start(services, "manual", "dozzle-svc", "", nil)
 	require.NoError(t, err)
-	waitDone(t, done)
+	waitDone(t, started.done)
 
 	assert.Equal(t, []string{"bbbbbbbbbbbb", "dddddddddddd"}, client.order)
 	job, _ := u.snapshot(nil)
@@ -273,7 +273,7 @@ func TestBulkUpdate_IdleWaitsForRunningJob(t *testing.T) {
 		t.Fatal("idle should be closed with no job")
 	}
 
-	done, err := u.Start([]*container.ContainerService{
+	started, err := u.Start([]*container.ContainerService{
 		container.NewContainerService(&blockingClientService{release: block}, container.Container{ID: "bbbbbbbbbbbb", State: "running", Host: "local"}),
 	}, "manual", "", "", nil)
 	require.NoError(t, err)
@@ -285,7 +285,7 @@ func TestBulkUpdate_IdleWaitsForRunningJob(t *testing.T) {
 	default:
 	}
 	close(block)
-	waitDone(t, done)
+	waitDone(t, started.done)
 	<-idle
 }
 
@@ -320,4 +320,43 @@ func TestUpdatable(t *testing.T) {
 	assert.False(t, container.Updatable(container.Container{State: "deleted"}))
 	assert.True(t, container.Updatable(container.Container{State: "running", Labels: swarm}))
 	assert.False(t, container.Updatable(container.Container{State: "exited", Labels: swarm}), "an exited swarm task was already replaced")
+}
+
+// The job a request reports on can be over, and the next one started, before the
+// request gets to read it.
+func TestBulkUpdater_FollowsItsOwnJob(t *testing.T) {
+	u := &bulkUpdater{watchers: make(map[chan struct{}]struct{})}
+	service := func(name string) []*container.ContainerService {
+		return []*container.ContainerService{container.NewContainerService(&recordingClientService{}, container.Container{ID: name, Name: name, Host: "nas", State: "running"})}
+	}
+	mine, err := u.Start(service("mine"), "manual", "", "amy", nil)
+	require.NoError(t, err)
+	waitDone(t, mine.done)
+	other, err := u.Start(service("other"), "manual", "", "bob", nil)
+	require.NoError(t, err)
+	waitDone(t, other.done)
+
+	job, running := u.follow(mine)
+	assert.False(t, running)
+	assert.NotNil(t, job.FinishedAt)
+	require.Len(t, job.Items, 1)
+	assert.Equal(t, "mine", job.Items[0].Name)
+}
+
+// In a swarm the caller's stream can be on another node, so the request that starts
+// the updates has to report on them itself, up to the end.
+func TestStartBulkUpdate_ReportsOnTheRequest(t *testing.T) {
+	h := actionFiltersHandler(&projectHosts{client: &recordingActions{}})
+	h.config.Authorization.Provider = NONE
+	req := httptest.NewRequest(http.MethodPost, "/api/updates", strings.NewReader(`{"containers":[{"host":"nas","id":"aaa"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	rr := httptest.NewRecorder()
+	h.startBulkUpdate(rr, req)
+
+	events := strings.Split(strings.TrimSpace(rr.Body.String()), "\n\n")
+	last := events[len(events)-1]
+	assert.Contains(t, last, "event: bulk-update")
+	assert.Contains(t, last, `"name":"a-web"`)
+	assert.Contains(t, last, `"finishedAt"`)
 }

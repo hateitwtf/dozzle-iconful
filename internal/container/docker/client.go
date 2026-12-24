@@ -17,7 +17,6 @@ import (
 
 	"github.com/amir20/dozzle/internal/container"
 	"github.com/amir20/dozzle/internal/container/docker/swap"
-	"github.com/amir20/dozzle/internal/imagecheck"
 	"github.com/amir20/dozzle/internal/selfupdate"
 	"github.com/amir20/dozzle/internal/utils"
 	docker "github.com/moby/moby/api/types/container"
@@ -53,6 +52,7 @@ type CLI interface {
 	ContainerRename(ctx context.Context, containerID string, options client.ContainerRenameOptions) (client.ContainerRenameResult, error)
 	ImageRemove(ctx context.Context, imageID string, options client.ImageRemoveOptions) (client.ImageRemoveResult, error)
 	ServiceInspect(ctx context.Context, serviceID string, opts client.ServiceInspectOptions) (client.ServiceInspectResult, error)
+	DistributionInspect(ctx context.Context, image string, options client.DistributionInspectOptions) (client.DistributionInspectResult, error)
 	ServiceList(ctx context.Context, options client.ServiceListOptions) (client.ServiceListResult, error)
 	ServiceUpdate(ctx context.Context, serviceID string, options client.ServiceUpdateOptions) (client.ServiceUpdateResult, error)
 	DiskUsage(ctx context.Context, options client.DiskUsageOptions) (client.DiskUsageResult, error)
@@ -557,22 +557,6 @@ func (d *Client) ContainerCreate(ctx context.Context, inspectResp docker.Inspect
 		return "", err
 	}
 	return resp.ID, nil
-}
-
-func (d *Client) ServiceUpdate(ctx context.Context, serviceID string, imageName string) error {
-	inspectResult, err := d.cli.ServiceInspect(ctx, serviceID, client.ServiceInspectOptions{})
-	if err != nil {
-		return err
-	}
-	svc := inspectResult.Service
-	svc.Spec.TaskTemplate.ContainerSpec.Image = imageName
-	svc.Spec.TaskTemplate.ForceUpdate++
-	_, err = d.cli.ServiceUpdate(ctx, serviceID, client.ServiceUpdateOptions{
-		Version:             svc.Version,
-		Spec:                svc.Spec,
-		EncodedRegistryAuth: imagecheck.PullAuth(imageName),
-	})
-	return err
 }
 
 // daemonFilters builds the filter sent to the daemon. The daemon requires every "label"
