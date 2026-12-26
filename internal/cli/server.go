@@ -34,6 +34,8 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+const mcpStatsIdle = 12 * time.Hour
+
 // ServerCmd is what dozzle runs when no subcommand is given: the server, in
 // server, swarm or k8s mode. Its flags stay on Args, so `dozzle --addr ...`
 // keeps working. Content holds the built frontend under dist/.
@@ -58,6 +60,12 @@ func (c ServerCmd) Run(args Args, certs embed.FS) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if args.EnableMCP {
+		// Agents ask for stats less often than an open browser tab does.
+		docker.StatsIdle = mcpStatsIdle
+		k8s.StatsIdle = mcpStatsIdle
+	}
 
 	var hostService *hostservice.MultiHostService
 	var notificationService cloud.NotificationService
@@ -217,6 +225,7 @@ func (c ServerCmd) Run(args Args, certs embed.FS) error {
 				AutoUpdateTime: lockedValue(args.Locked.AutoUpdateTime, args.AutoUpdateTime),
 
 				UpdateContainers: lockedValue(args.Locked.UpdateContainers, args.UpdateContainers),
+				AutoUpdateDelay:  lockedValue(args.Locked.AutoUpdateDelay, args.AutoUpdateDelay),
 			},
 		}, srv.FlushUsage)
 		go web.RunAutoPruneScheduler(ctx, hostService, web.Config{
@@ -259,7 +268,7 @@ func beaconBase(args Args, simpleUsers int) types.BeaconEvent {
 }
 
 // lockedValue is value when a flag or env var set it, nil when dozzle.yml decides.
-func lockedValue(locked bool, value string) *string {
+func lockedValue[T any](locked bool, value T) *T {
 	if !locked {
 		return nil
 	}
@@ -460,6 +469,7 @@ func createServer(args Args, content fs.FS, freshInstall bool, hostService web.H
 			AutoUpdateMode:      lockedValue(args.Locked.AutoUpdate, args.AutoUpdate),
 			AutoUpdateTime:      lockedValue(args.Locked.AutoUpdateTime, args.AutoUpdateTime),
 			UpdateContainers:    lockedValue(args.Locked.UpdateContainers, args.UpdateContainers),
+			AutoUpdateDelay:     lockedValue(args.Locked.AutoUpdateDelay, args.AutoUpdateDelay),
 			AutoPruneMode:       lockedValue(args.Locked.AutoCleanup, args.AutoCleanup),
 			AutoPruneTime:       lockedValue(args.Locked.AutoCleanupTime, args.AutoCleanupTime),
 			StartedAt:           web.SetupWindowStart(time.Now(), freshInstall && provider == web.NONE),

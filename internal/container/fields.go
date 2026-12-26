@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"strings"
 )
 
 // Field is one key of a structured log message.
@@ -173,7 +174,16 @@ func decodeValue(dec *jsontext.Decoder) (any, error) {
 	case '"':
 		return tok.String(), nil
 	case '0':
-		return tok.Float()
+		f, err := tok.Float()
+		if err != nil {
+			return nil, err
+		}
+		// A number a float64 would print differently, as 10.50 or a 19-digit id,
+		// stays as it was logged. Up to 15 plain digits always print the same.
+		if s := tok.String(); (len(s) > 15 || strings.ContainsAny(s, "-.eE")) && s != jsontext.Float(f).String() {
+			return json.Number(s), nil
+		}
+		return f, nil
 	case 't', 'f':
 		return tok.Bool(), nil
 	case 'n':
@@ -186,7 +196,7 @@ func kindName(v any) string {
 	switch v.(type) {
 	case string:
 		return "string"
-	case float64:
+	case float64, json.Number:
 		return "number"
 	case bool:
 		return "bool"
@@ -275,6 +285,13 @@ func plainValue(v any) any {
 		return v.Map()
 	case Fields[string]:
 		return v.Map()
+	case json.Number:
+		// expr compares numbers, and json.Number is a string to it.
+		if n, err := v.Int64(); err == nil {
+			return n
+		}
+		f, _ := v.Float64()
+		return f
 	case []any:
 		out := make([]any, len(v))
 		for i, item := range v {

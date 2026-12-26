@@ -28,7 +28,22 @@ export interface FoldRun {
 
 /** Fields that repeat what the row already shows: its timestamp and its level marker. */
 export const TIME_KEYS = ["time", "ts", "timestamp", "@timestamp", "t"];
-export const LEVEL_KEYS = ["level", "lvl", "severity", "log.level"];
+export const LEVEL_KEYS = [
+  "level",
+  "lvl",
+  "severity",
+  "log.level",
+  "@l",
+  "severityText",
+  "severityNumber",
+  "levelname",
+  "Level",
+  "LogLevel",
+  "log_level",
+  "loglevel",
+  "@level",
+  "logLevel",
+];
 
 export interface Reading {
   title?: string;
@@ -46,7 +61,15 @@ export interface Reading {
   used: Set<string>;
 }
 
-export function readFields(fields: Record<string, unknown>): Reading {
+/**
+ * Caddy's access and error logs, whose `duration` is in seconds. A search match
+ * in the logger's name arrives wrapped in <mark>.
+ */
+const isCaddy = ({ logger }: Record<string, unknown>) =>
+  typeof logger === "string" && /^http\.log\.(access|error)\b/.test(logger.replace(/<\/?mark>/g, ""));
+
+/** `line` is the whole line, for when `fields` leaves out the ones the user hid. */
+export function readFields(fields: Record<string, unknown>, line = fields): Reading {
   const used = new Set<string>();
   const str = (keys: string[]) => {
     for (const k of keys) {
@@ -61,7 +84,9 @@ export function readFields(fields: Record<string, unknown>): Reading {
   const num = (keys: string[]) => {
     for (const k of keys) {
       const v = fields[k];
-      const n = typeof v === "number" ? v : typeof v === "string" && /^\d+(\.\d+)?$/.test(v) ? Number(v) : NaN;
+      const numeric =
+        typeof v === "number" || v instanceof Number || (typeof v === "string" && /^\d+(\.\d+)?$/.test(v));
+      const n = numeric ? Number(v) : NaN;
       if (Number.isFinite(n)) return { k, n };
     }
     return undefined;
@@ -85,7 +110,7 @@ export function readFields(fields: Record<string, unknown>): Reading {
     for (const [keys, factor] of DURATION_KEYS) {
       const d = num(keys);
       if (d) {
-        r.durationMs = d.n * factor;
+        r.durationMs = d.n * (d.k === "duration" && isCaddy(line) ? 1000 : factor);
         used.add(d.k);
         break;
       }

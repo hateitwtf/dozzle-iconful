@@ -1,6 +1,7 @@
 package logparse
 
 import (
+	"cmp"
 	"encoding/json"
 	"strings"
 
@@ -31,6 +32,7 @@ func parsePrefixedJSON(message string, dockerTs int64) (container.Fields[any], b
 		return nil, false
 	}
 	prefix := strings.TrimSpace(message[:start])
+	telegraf := telegrafLevel(prefix) // needs the timestamp
 	prefix = prefix[timestampPrefixLen(prefix, dockerTs):]
 	if prefix == "" {
 		return nil, false
@@ -55,6 +57,9 @@ func parsePrefixedJSON(message string, dockerTs int64) (container.Fields[any], b
 		if level == "" && len(words) == 0 {
 			// "Alert {...}" is a message, not a level field.
 			_, isWord := taggedOnlyLevels[strings.ToLower(field)]
+			if _, ok := fieldOnlyLevels[strings.ToLower(field)]; ok {
+				isWord = true
+			}
 			if l := normalizeLogLevel(field); l != "unknown" && !isWord {
 				level = l
 				continue
@@ -63,7 +68,7 @@ func parsePrefixedJSON(message string, dockerTs int64) (container.Fields[any], b
 		words = append(words, field)
 	}
 	if level == "" {
-		if l := guessFromString(prefix); l != "unknown" {
+		if l := cmp.Or(telegraf, guessFromString(prefix)); l != "unknown" {
 			level = l
 		}
 	}

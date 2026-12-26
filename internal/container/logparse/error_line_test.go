@@ -39,6 +39,10 @@ var errorLineCorpus = []string{
 	`{"level":"error","msg":"json"}`,
 	`{"level":50,"msg":"pino error"}`,
 	`{"level":60,"msg":"pino fatal"}`,
+	`{"level":50.0,"msg":"pino error as a decimal"}`,
+	`{"severityNumber":17.0,"body":"otel number as a decimal"}`,
+	`{"version":"1.1","host":"example.org","short_message":"gelf","level":3}`,
+	`{"version":"1.1","host":"example.org","short_message":"gelf alert","level":1}`,
 	`{"level": 50,"msg":"spaced pino"}`,
 	`{"message":"boom","level":400,"level_name":"ERROR"}`,
 	`{"msg":"no level_name","level":400}`,
@@ -50,8 +54,30 @@ var errorLineCorpus = []string{
 	`{"severityNumber":21,"body":"otel fatal number"}`,
 	`{"@l":"Error","@m":"serilog compact"}`,
 	"level=error msg=logfmt",
+	`2026-10-02T15:04:12Z E! [outputs.http] received status code: 400. body: {"message":"bad"}`,
+	"2022-02-26T23:03:30Z E! [inputs.ping] host 2001:db8::1: ping6: illegal option -- x",
+	`[safeline-tengine] level=ERROR msg="exec cmd failed" module=client`,
+	`grafana_1   | t=2019-04-16T08:08:32+0000 lvl=eror msg="Server shutdown" logger=server`,
 	"\x1b[31mERROR\x1b[0m colored",
+	"[\x1b[31mE\x1b[0m] colored letter",
+	"\x1b[31mE0806 14:55:55.980915       1 fsHandler.go:121] colored klog",
+	"2026-12-25T00:30:00Z E0806 14:55:55.980915       1 fsHandler.go:121] klog after a timestamp",
+	"[E 261224 18:28:39 web:1871] Uncaught exception GET /",
+	"[C 2026-12-24 18:28:39.123 ServerApp] Bad config encountered",
 	"PANIC:  could not locate a valid checkpoint record",
+	"Traceback (most recent call last):",
+	`Exception in thread "main" java.lang.RuntimeException: x`,
+	"panic: boom",
+	"thread 'main' (55204075) panicked at m.rs:1:156:",
+	"2026.12.24 07:00:01.123456 [ 42 ] {a1b2c3} <Error> TCPHandler: Code: 60. DB::Exception: no such table",
+	"2026.12.24 07:00:03.123456 [ 7 ] {} <Fatal> Application: shutting down",
+	"2026.12.24 07:00:00.123456 [ 1 ] {} <Information> Application: starting up",
+	"2026-12-25 00:30:00,124 ERRO unable to clear log directory",
+	"2026-12-25 00:30:00,128 DEBG 'listener_00' stderr output:",
+	"npm ERR! code ELIFECYCLE",
+	`npm error Missing script: "nope"`,
+	"ERRO[0000] failed to start listener",
+	"FATA[0001] cannot open database",
 	"2026-10-08 19:37:00.681 UTC [61] PANIC:  could not write to file",
 	`{"level" : 50,"msg":"spaced colon pino"}`,
 	"{\"level\":\t50,\"msg\":\"tab pino\"}",
@@ -92,11 +118,28 @@ var errorLineCorpus = []string{
 func TestIsErrorLineAgreesWithGuess(t *testing.T) {
 	for _, message := range errorLineCorpus {
 		t.Run(message, func(t *testing.T) {
-			line := ts + message
-			level := guessLogLevel(createEvent(line, container.STDOUT))
-			want := level == "error" || level == "fatal"
-			assert.Equal(t, want, IsErrorLine(line, container.STDOUT), "guessed level %q", level)
+			assertErrorLineAgrees(t, ts+message)
 		})
+	}
+}
+
+// assertErrorLineAgrees fails when mayBeError rules out a line the guesser reads as an error.
+func assertErrorLineAgrees(t *testing.T, line string) {
+	t.Helper()
+	level := guessLogLevel(createEvent(line, container.STDOUT))
+	want := level == "error" || level == "fatal"
+	assert.Equal(t, want, IsErrorLine(line, container.STDOUT), "guessed level %q", level)
+}
+
+// A level word added to the guesser but not to mayBeError would be missing from
+// the histogram's error count.
+func TestMayBeErrorKnowsEveryAlias(t *testing.T) {
+	for _, words := range []map[string]string{aliasToCanonical, upperOnlyLevels, taggedOnlyLevels} {
+		for word, level := range words {
+			if level == "error" || level == "fatal" {
+				assert.True(t, mayBeError(ts+"["+word+"] x"), word)
+			}
+		}
 	}
 }
 

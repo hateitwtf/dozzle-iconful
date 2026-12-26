@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { LoggedNumber } from "./json";
 import { formatDuration, readFields, repeatKey } from "./readable";
 
 describe("readFields", () => {
@@ -19,6 +20,13 @@ describe("readFields", () => {
     expect([r.method, r.path, r.status]).toEqual(["POST", "/api/feedback", 201]);
     expect(r.durationMs).toBeCloseTo(5.04, 2);
     expect(r.used.has("client.ip")).toBe(false);
+  });
+
+  it("reads a duration above 2^53, which parses to a LoggedNumber", () => {
+    expect(readFields({ status: 200, duration_ns: new LoggedNumber("9007199254740993") }).durationMs).toBeCloseTo(
+      9007199254.74,
+      1,
+    );
   });
 
   it("leaves path and duration as fields on a line that isn't a request", () => {
@@ -52,6 +60,18 @@ describe("readFields", () => {
         .titleRepeatsRequest,
     ).toBe(false);
     expect(readFields({ msg: "order created", method: "POST", path: "/api/orders" }).titleRepeatsRequest).toBe(false);
+  });
+
+  it("reads Caddy's duration as seconds", () => {
+    const caddy = { logger: "http.log.access.log0", msg: "handled request", duration: 1.5, status: 200 };
+    expect(readFields(caddy).durationMs).toBe(1500);
+    expect(readFields({ ...caddy, logger: "http.log.access" }).durationMs).toBe(1500);
+    expect(readFields({ ...caddy, logger: "http.log.error.log0" }).durationMs).toBe(1500);
+    // A search match in the logger's name.
+    expect(readFields({ ...caddy, logger: "http.log.<mark>access</mark>.log0" }).durationMs).toBe(1500);
+    // Any other line's bare duration is still milliseconds.
+    expect(readFields({ ...caddy, logger: "api" }).durationMs).toBe(1.5);
+    expect(readFields({ ...caddy, logger: "http.log.access", duration_ms: 35 }).durationMs).toBe(35);
   });
 
   it("lifts the error", () => {

@@ -20,6 +20,7 @@ var allowedEventNames = map[string]bool{
 	"health_status": true,
 	"oom":           true,
 	"kill":          true,
+	"destroy":       true,
 }
 
 // UpdateEventName is the event an update or rollback Dozzle made raises. Docker
@@ -89,7 +90,8 @@ func (l *ContainerEventListener) Start() {
 	l.cancelFunc = cancel
 
 	rawEvents := make(chan container.ContainerEvent, 1000)
-	named := container.WithSubscriberName(ctx, "notifications")
+	// Event alerts never read stats, and an enabled one lasts as long as the process.
+	named := container.WithoutStats(container.WithSubscriberName(ctx, "notifications"))
 	for _, client := range l.clients {
 		client.SubscribeEvents(named, rawEvents)
 	}
@@ -158,7 +160,7 @@ func (l *ContainerEventListener) enrich(ctx context.Context, rawEvents <-chan co
 				continue
 			}
 
-			c, host, err := l.resolveContainer(event.ActorID)
+			c, host, err := l.resolveEvent(ctx, event)
 			if err != nil {
 				continue
 			}
@@ -236,6 +238,29 @@ func updateEvent(r container.UpdateRecord) container.ContainerEvent {
 		},
 		Time: r.At,
 	}
+}
+
+// resolveEvent finds the container an event is about. A destroyed one is already
+// gone from the store, so its event brings along the last state the store held.
+// Without one the store never had it, or its removal was already announced.
+func (l *ContainerEventListener) resolveEvent(ctx context.Context, event container.ContainerEvent) (container.Container, container.Host, error) {
+	if event.Name != "destroy" {
+		return l.resolveContainer(event.ActorID)
+	}
+	if event.Container == nil {
+		return container.Container{}, container.Host{}, container.ErrContainerNotFound
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	c := *event.Container
+	for _, client := range l.clients {
+		if host, err := hostFor(ctx, client, c); err == nil && host.ID == c.Host {
+			return c, host, nil
+		}
+	}
+	return container.Container{}, container.Host{}, container.ErrContainerNotFound
 }
 
 func (l *ContainerEventListener) resolveContainer(containerID string) (container.Container, container.Host, error) {

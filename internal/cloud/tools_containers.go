@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -113,9 +114,83 @@ func executeListAllContainers(deps ToolDeps) (*pb.CallToolResponse, error) {
 	}, nil
 }
 
-func executeGetRunningContainerStats(deps ToolDeps) (*pb.CallToolResponse, error) {
-	containers, errs := deps.scoped().ListAllContainers()
+const (
+	statsPoll    = time.Second // how often a host sends a sample
+	firstSamples = 2           // the network totals over 5 minutes need two
+)
+
+// containersWithStats lists the containers with their stats history. Every call holds
+// the stats of each host for a moment, so they keep streaming for the next one. Hosts
+// that had no history yet are waited for, up to container.StatsHold.
+func containersWithStats(ctx context.Context, deps ToolDeps) []container.Container {
+	hosts := deps.scoped()
+	containers, errs := hosts.ListAllContainers()
 	logHostErrors(errs)
+
+	running := map[string]string{} // host -> one of its running containers
+	warm := map[string]bool{}
+	for _, c := range containers {
+		if c.State != "running" {
+			continue
+		}
+		running[c.Host] = c.ID
+		if c.Stats != nil && c.Stats.Len() >= firstSamples {
+			warm[c.Host] = true
+		}
+	}
+
+	cold := map[string]bool{}
+	for host, id := range running {
+		svc, err := hosts.FindContainer(host, id)
+		if err != nil {
+			log.Debug().Err(err).Str("host", host).Msg("could not start stats")
+			continue
+		}
+		svc.HoldStats(ctx)
+		cold[host] = !warm[host]
+	}
+
+	waiting := func(c container.Container) bool {
+		return c.State == "running" && cold[c.Host] && (c.Stats == nil || c.Stats.Len() < firstSamples)
+	}
+	ticker := time.NewTicker(statsPoll)
+	defer ticker.Stop()
+	start := time.Now()
+	deadline := time.After(container.StatsHold)
+	for slices.ContainsFunc(containers, waiting) {
+		select {
+		case <-ticker.C:
+			// Read before the list, which can hang on a dead host: the others' answers
+			// are as old as its start.
+			late := time.Since(start) >= container.FirstStatWait
+			// A host that fails to list this time keeps its last entries.
+			latest, _ := hosts.ListAllContainers()
+			containers = slices.DeleteFunc(containers, func(c container.Container) bool {
+				return slices.ContainsFunc(latest, func(l container.Container) bool { return l.Host == c.Host })
+			})
+			containers = append(containers, latest...)
+			if late {
+				sending := map[string]bool{}
+				for _, c := range containers {
+					if c.Stats != nil && c.Stats.Len() > 0 {
+						sending[c.Host] = true
+					}
+				}
+				for host := range cold {
+					cold[host] = cold[host] && sending[host]
+				}
+			}
+		case <-deadline:
+			return containers
+		case <-ctx.Done():
+			return containers
+		}
+	}
+	return containers
+}
+
+func executeGetRunningContainerStats(ctx context.Context, deps ToolDeps) (*pb.CallToolResponse, error) {
+	containers := containersWithStats(ctx, deps)
 	hostNames := buildHostNameMap(deps.HostService)
 
 	result := make([]*pb.ContainerStatEntry, 0, len(containers))

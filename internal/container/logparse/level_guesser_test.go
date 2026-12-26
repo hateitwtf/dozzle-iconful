@@ -2,158 +2,12 @@ package logparse
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/amir20/dozzle/internal/container"
 )
-
-func TestGuessPinoLogLevel(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		{`{"level":10,"msg":"trace message"}`, "trace"},
-		{`{"level":20,"msg":"debug message"}`, "debug"},
-		{`{"level":30,"time":1788571152988,"pid":1,"hostname":"example","msg":"Service started"}`, "info"},
-		{`{"level":40,"msg":"warning message"}`, "warn"},
-		{`{"level":50,"msg":"error message"}`, "error"},
-		{`{"level":60,"msg":"fatal message"}`, "fatal"},
-		{`{"level":30.0}`, "info"},
-		{`{"level":35}`, "unknown"},
-		{`{"level":30.5}`, "unknown"},
-		{`{"level":0}`, "unknown"},
-		{`{"level":-10}`, "unknown"},
-		{`{"level":70}`, "unknown"},
-		{`{"level":null}`, "unknown"},
-		{`{"level":true}`, "unknown"},
-		{`{"level":"30"}`, "unknown"},
-		{`{"severity":30}`, "unknown"},
-		{`{"@l":30}`, "unknown"},
-		{`{"log.level":30}`, "unknown"},
-		{`{"@l":"error","level":30}`, "error"},
-		{`{"level":30,"severity":"error"}`, "info"},
-		{`{"level":35,"severity":"warn"}`, "warn"},
-		{`{"level":"panic","msg":"zerolog panic"}`, "fatal"},
-		// Monolog (issue #5716)
-		{`{"message":"Matched route","level":100,"level_name":"DEBUG","channel":"request"}`, "debug"},
-		{`{"message":"x","level":200,"level_name":"INFO"}`, "info"},
-		{`{"message":"x","level":250,"level_name":"NOTICE"}`, "info"},
-		{`{"message":"x","level":300,"level_name":"WARNING"}`, "warn"},
-		{`{"message":"x","level":400,"level_name":"ERROR"}`, "error"},
-		{`{"message":"x","level":500,"level_name":"CRITICAL"}`, "fatal"},
-		{`{"message":"x","level":550,"level_name":"ALERT"}`, "fatal"},
-		{`{"message":"x","level":600,"level_name":"EMERGENCY"}`, "fatal"},
-		{`{"level":150}`, "unknown"},
-	}
-	for _, test := range tests {
-		t.Run(test.input, func(t *testing.T) {
-			// Exercise the same JSON decoding path as container logs.
-			event := createEvent("2026-09-05T00:00:00Z "+test.input, container.STDOUT)
-			if event.Type != container.LogTypeComplex {
-				t.Fatalf("Expected JSON log event, got %v", event.Type)
-			}
-			if actual := guessLogLevel(event); actual != test.expected {
-				t.Errorf("Expected %s, got %s", test.expected, actual)
-			}
-		})
-	}
-}
-
-func TestGuessMongoLogLevel(t *testing.T) {
-	// Lines in the format mongod and mongos write to stdout since 4.4.
-	line := func(severity string) string {
-		return `{"t":{"$date":"2026-12-23T04:10:00.561+00:00"},"s":"` + severity + `","c":"NETWORK","id":22943,"ctx":"listener","svc":"R","msg":"Connection accepted"}`
-	}
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		{line("F"), "fatal"},
-		{line("E"), "error"},
-		{line("W"), "warn"},
-		{line("I"), "info"},
-		{line("D1"), "debug"},
-		{line("D5"), "debug"},
-		{line("X"), "unknown"},
-		// "s" alone is too short to mean a severity in other JSON logs.
-		{`{"s":"E","msg":"not MongoDB"}`, "unknown"},
-	}
-	for _, test := range tests {
-		t.Run(test.input, func(t *testing.T) {
-			event := createEvent("2026-12-23T04:10:00Z "+test.input, container.STDOUT)
-			if actual := guessLogLevel(event); actual != test.expected {
-				t.Errorf("Expected %s, got %s", test.expected, actual)
-			}
-		})
-	}
-}
-
-func TestGuessOtelLogLevel(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		// severityText follows the OpenTelemetry Log Data Model.
-		{`{"severityText":"TRACE","body":"trace message"}`, "trace"},
-		{`{"severityText":"DEBUG","body":"debug message"}`, "debug"},
-		{`{"severityText":"INFO","body":"info message"}`, "info"},
-		{`{"severityText":"WARN","body":"warn message"}`, "warn"},
-		{`{"severityText":"ERROR","body":"error message"}`, "error"},
-		{`{"severityText":"FATAL","body":"fatal message"}`, "fatal"},
-		{`{"severityText":"information","body":"lower case"}`, "info"},
-		{`{"severityText":"bogus","body":"not a level"}`, "unknown"},
-		// OTel short names for sub-levels append 1-4 to the base name.
-		{`{"severityText":"TRACE2"}`, "trace"},
-		{`{"severityText":"DEBUG3"}`, "debug"},
-		{`{"severityText":"INFO4"}`, "info"},
-		{`{"severityText":"WARN2"}`, "warn"},
-		{`{"severityText":"ERROR3"}`, "error"},
-		{`{"severityText":"FATAL4"}`, "fatal"},
-		{`{"severityText":"INFO5"}`, "unknown"},
-		// A severityText we cannot map falls back to severityNumber.
-		{`{"severityText":"WARN2","severityNumber":14}`, "warn"},
-		{`{"severityText":"Notice","severityNumber":9}`, "info"},
-		{`{"severityText":"","severityNumber":17}`, "error"},
-		{`{"severityText":"bogus","severityNumber":0}`, "unknown"},
-		{`{"severityText":42,"severityNumber":21}`, "fatal"},
-		// severityNumber ranges per the OTel spec.
-		{`{"severityNumber":1}`, "trace"},
-		{`{"severityNumber":4}`, "trace"},
-		{`{"severityNumber":5}`, "debug"},
-		{`{"severityNumber":8}`, "debug"},
-		{`{"severityNumber":9}`, "info"},
-		{`{"severityNumber":12}`, "info"},
-		{`{"severityNumber":13}`, "warn"},
-		{`{"severityNumber":16}`, "warn"},
-		{`{"severityNumber":17}`, "error"},
-		{`{"severityNumber":20}`, "error"},
-		{`{"severityNumber":21}`, "fatal"},
-		{`{"severityNumber":24}`, "fatal"},
-		{`{"severityNumber":0}`, "unknown"},
-		{`{"severityNumber":25}`, "unknown"},
-		{`{"severityNumber":-5}`, "unknown"},
-		{`{"severityNumber":9.5}`, "unknown"},
-		{`{"severityNumber":"17"}`, "error"},
-		{`{"severityNumber":"nope"}`, "unknown"},
-		{`{"severityNumber":true}`, "unknown"},
-		// Existing keys keep their priority over the OTel fields.
-		{`{"level":30,"severityText":"ERROR"}`, "info"},
-		{`{"level":50,"severityNumber":9}`, "error"},
-		{`{"severity":"warn","severityText":"ERROR"}`, "warn"},
-	}
-	for _, test := range tests {
-		t.Run(test.input, func(t *testing.T) {
-			// Exercise the same JSON decoding path as container logs.
-			event := createEvent("2026-09-05T00:00:00Z "+test.input, container.STDOUT)
-			if event.Type != container.LogTypeComplex {
-				t.Fatalf("Expected JSON log event, got %v", event.Type)
-			}
-			if actual := guessLogLevel(event); actual != test.expected {
-				t.Errorf("Expected %s, got %s", test.expected, actual)
-			}
-		})
-	}
-}
 
 func TestGuessLogLevel(t *testing.T) {
 	var nilOrderedMap container.Fields[any]
@@ -202,6 +56,28 @@ func TestGuessLogLevel(t *testing.T) {
 		{"[09:58:00 INF] Starting up", "info"},
 		{"[09:58:00 WRN] Retrying", "warn"},
 		{"[2026-09-28 09:58:00.046 +00:00 DBG] handler started", "debug"},
+		{"[09:58:00 FTL] Shutting down", "fatal"},
+		{"[09:58:00 VRB] tick", "trace"},
+		// Zerolog's console writer.
+		{"7:00AM TRC tick", "trace"},
+		{"7:00AM FTL cannot start", "fatal"},
+		{"7:00AM PNC boom", "fatal"},
+		{"7:00AM INF FTL started", "info"},
+		{container.Fields[any]{
+			{Key: "@l", Value: "FTL"},
+		}, "fatal"},
+		// Pi-hole's engine is called FTL.
+		{"2026-12-23 07:00:00.123 CET [58] INFO: FTL branch: master", "info"},
+		{"2026-12-23 07:00:00.123 CET [58] INFO: ########## FTL started on pihole! ##########", "info"},
+		{"payment sent via PNC bank", "unknown"},
+		{"TRC-20 token", "unknown"},
+		// Minecraft: the thread name and the level share a bracket.
+		{"[07:00:00] [Server thread/INFO]: Done (3.2s)! For help, type \"help\"", "info"},
+		{"[07:00:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?", "warn"},
+		{"[07:00:00] [Worker-Main-1/ERROR]: Failed to load chunk", "error"},
+		{"[23Dec2026 07:00:00.123] [main/INFO] [mixin/]: error: compatibility level set", "info"},
+		{"[07:00:00] [Server thread/INFO]: [WARN] said a plugin", "info"},
+		{"[deploy] [see docs/ERROR] for help", "unknown"},
 		{"[Connection error] retrying", "unknown"},
 		// Asterisk: the level is glued to the thread id, plus the call id when there is one.
 		{"[2026-10-25 06:44:27] ERROR[1]: res_config_ldap.c:1769 load_module: Cannot load LDAP RealTime driver.", "error"},
@@ -211,6 +87,34 @@ func TestGuessLogLevel(t *testing.T) {
 		{"[2026-10-25 07:12:03] WARNING[2271][C-0000000a]: chan_pjsip.c:2567 request: Failed to authenticate, error 401", "warn"},
 		{"[Oct 25 06:44:27] ERROR[1]: config_options.c:710 aco_process_config: Unable to load config file 'statsd.conf'", "error"},
 		{"[2026-10-25 06:44:28]     -- Reloading module 'extconfig' (Configuration)", "unknown"},
+		// ClickHouse: dotted date, thread id, query id in braces, level in angle brackets.
+		{"2026.12.24 07:00:00.123456 [ 1 ] {} <Information> Application: starting up", "info"},
+		{"2026.12.24 07:00:01.123456 [ 42 ] {a1b2c3} <Error> TCPHandler: Code: 60. DB::Exception: Table default.foo does not exist", "error"},
+		{"2026.12.24 07:00:02.123456 [ 1 ] {} <Warning> DNSResolver: Cannot resolve host", "warn"},
+		{"2026.12.24 07:00:03.123456 [ 7 ] {} <Fatal> Application: shutting down", "fatal"},
+		{"2026.12.24 07:00:04.123456 [ 9 ] {q1} <Debug> executeQuery: SELECT 1", "debug"},
+		{"2026.12.24 07:00:05.123456 [ 9 ] {q1} <Trace> ContextAccess: Access granted", "trace"},
+		{"the <error> element is not a log level", "unknown"},
+		// supervisord writes four-letter level codes after a comma-millis timestamp.
+		{"2026-12-25 00:30:00,123 CRIT Running without any HTTP authentication checking", "fatal"},
+		{"2026-12-25 00:30:00,124 ERRO unable to clear log directory", "error"},
+		{"2026-12-25 00:30:00,125 WARN received SIGTERM indicating exit request", "warn"},
+		{"2026-12-25 00:30:00,126 INFO supervisord started with pid 27347", "info"},
+		{"2026-12-25 00:30:00,127 INFO spawned: 'listener_00' with pid 27349, retrying after error: timeout", "info"},
+		{"2026-12-25 00:30:00,128 DEBG 'listener_00' stderr output:", "debug"},
+		{"2026-12-25 00:30:00,129 TRAC XML-RPC request received", "trace"},
+		{"2026-12-25 00:30:00,130 BLAT read event caused by <POutputDispatcher>", "trace"},
+		// The codes only count in upper case: "erro" is Portuguese for an error.
+		{"erro de conexao com o banco de dados", "unknown"},
+		// logrus cuts levels to four letters on a TTY and glues on the elapsed
+		// seconds, or the full timestamp.
+		{"\x1b[31mERRO\x1b[0m[0000] failed to start listener                    ", "error"},
+		{"FATA[0001] cannot open database", "fatal"},
+		{"PANI[0001] cannot continue", "fatal"},
+		{"DEBU[0001] loading config", "debug"},
+		{"TRAC[0001] entering handler", "trace"},
+		{"INFO[0002] retrying after error: timeout", "info"},
+		{"ERRO[2026-12-25T00:30:00Z] failed to start listener", "error"},
 		// klog / glog format used across the Kubernetes toolchain
 		{"E0806 14:55:55.980915       1 fsHandler.go:121] failed to collect filesystem stats", "error"},
 		{"W0806 14:54:52.068675       1 info.go:52] Couldn't collect info from any of the files", "warn"},
@@ -219,6 +123,28 @@ func TestGuessLogLevel(t *testing.T) {
 		// the level letter must be glued to a full klog timestamp, not just any capital
 		{"E0806 is not a klog line", "unknown"},
 		{"Warning0806 14:55:55.980915 not klog either", "warn"},
+		// Tornado's format, which Jupyter uses too
+		{"[E 261224 18:28:39 web:1871] Uncaught exception GET /", "error"},
+		{"\x1b[33m[W 2026-12-24 18:28:39.123 ServerApp]\x1b[m 404 GET /api/x", "warn"},
+		{"[I 18:28:39.123 NotebookApp] Serving notebooks", "info"},
+		{"[D 261224 18:28:39 autoreload:1] error: is only a word here", "debug"},
+		{"[C 2026-12-24 18:28:39.123 ServerApp] Bad config encountered", "fatal"},
+		{"[I 3 of 5] not a time", "unknown"},
+		// Redis and Valkey write the level as one character after the pid,
+		// role letter and timestamp: . debug, - verbose, * notice, # warning.
+		// Verbose and notice both sit at info, as in their syslog mapping.
+		{"1:M 25 Dec 2026 07:30:00.123 * Ready to accept connections tcp", "info"},
+		{"1:M 25 Dec 2026 07:30:00.124 * DB loaded from disk: 0.001 seconds", "info"},
+		{"123:S 25 Dec 2026 07:30:00.125 - Accepted 127.0.0.1:6379", "info"},
+		{"124:C 25 Dec 2026 07:30:00.126 * RDB: 0 MB of memory used by copy-on-write", "info"},
+		{"1:M 25 Dec 2026 07:30:00.127 . error: is only a word here", "debug"},
+		{"1:M 25 Dec 2026 07:30:00.128 # Could not create server TCP listening socket *:6379: bind: Address already in use", "warn"},
+		{"125:X 25 Dec 2026 07:30:00.129 # +sdown master mymaster 127.0.0.1 6379", "warn"},
+		// Valkey can also stamp the same header in ISO 8601 or epoch millis.
+		{"1:M 2026-12-25T07:30:00.123+08:00 * Ready to accept connections tcp", "info"},
+		{"1:M 1766629800123 # WARNING: The TCP backlog setting of 511 cannot be enforced", "warn"},
+		{"1:Q 25 Dec 2026 07:30:00.123 * not a Redis role", "unknown"},
+		{"1:M 25 Dec 2026 07:30:00.123 ? not a Redis level", "unknown"},
 		{"2026-01-05 12:13:24,566 - retry.api                        (7fd8ad34eb30) :  WARNING (api:40) - HTTPSConnectionPool(host='podnapisi.net', port=443): Max retries exceeded", "warn"},
 		{"2026-01-05 08:21:16,511 - root                             (7fd8bf822b30) :  INFO (get_providers:408) - Throttling podnapisi for 10 minutes", "info"},
 		{container.Fields[string]{
@@ -379,6 +305,20 @@ func TestGuessLogLevel(t *testing.T) {
 		// Lower-case panic is not a level: the line's own error wins.
 		{"panic: runtime error: index out of range [3] with length 3", "error"},
 		{"http: recovered from panic: runtime error: invalid memory address", "error"},
+		// What Go, Python, Java and Rust print when an error is not caught.
+		{"panic: boom", "error"},
+		{"panic: assignment to entry in nil map", "error"},
+		{"Traceback (most recent call last):", "error"},
+		{"2026-12-23 07:00:00 Traceback (most recent call last):", "error"},
+		{"Exception in thread Thread-1 (<lambda>):", "error"},
+		{"Exception in thread \"main\" java.lang.RuntimeException: start failed", "error"},
+		{"thread 'main' (55204075) panicked at m.rs:1:156:", "error"},
+		{"thread '<unnamed>' panicked at src/main.rs:2:5:", "error"},
+		{"thread 'main' has panicked before", "unknown"},
+		{"INFO recovered, see Traceback (most recent call last):", "info"},
+		{"Don't panic: it is only a drill", "unknown"},
+		// zap's console encoder, at DPanic.
+		{"2026-12-23T07:00:00.000Z\tDPANIC\tmain.go:12\tboom", "fatal"},
 		// MariaDB notes.
 		{"2026-10-12 10:00:00 0 [Note] mariadbd: ready for connections.", "info"},
 		// nginx: emerg and alert are its two worst levels.
@@ -402,6 +342,124 @@ func TestGuessLogLevel(t *testing.T) {
 		{"Alert: disk usage is back to normal", "unknown"},
 		{"sending alert: disk usage", "unknown"},
 		{"Emergency contact updated", "unknown"},
+		// The level in the header wins over a level word in the message, whatever
+		// the header looks like.
+		{"2026-12-25 00:30:00.123 | DEBUG    | app.main:run:42 - retrying after error: timeout", "debug"},
+		{"2026-12-25 00:30:00.1234|INFO|App.Program|retrying after error: timeout", "info"},
+		{"2026-12-25 00:30:00.1234|Error|App.Program|shutting down", "error"},
+		{"[2026-12-25 00:30:00,123: WARNING/MainProcess] retrying after error: timeout", "warn"},
+		{"[2026-12-25T00:30:00Z INFO  app::server] retrying after error: timeout", "info"},
+		{"[1766622600] unbound[1:0] info: retrying after error: timeout", "info"},
+		{"Dec 25 00:30:00 imap(user)<7><abc>: Info: retrying after error: timeout", "info"},
+		{"2016-09-28 04:30:31, Info                  CBS    Warning: Unrecognized attribute.", "info"},
+		{"[ERROR|main|L42] 2026-12-25T00:30:00+0000: retrying", "error"},
+		// structlog pads the level inside its bracket.
+		{"2026-12-25T00:30:00.123456Z [info     ] request finished", "info"},
+		{"2026-12-25T00:30:00.123456Z [error    ] request failed", "error"},
+		{"[Api.Worker] [00:30:00 DBG] tick", "debug"},
+		// Logback's own status lines.
+		{"00:30:00,123 |-INFO in ch.qos.logback.classic.jul.LevelChangePropagator - Propagating ERROR level", "info"},
+		{"2026-12-25 00:30:00 (main)INFO - retrying after error: timeout", "info"},
+		// Level words that are part of something else.
+		{"    self._log(ERROR, msg, args, **kwargs)", "unknown"},
+		{"2026-12-25 00:30:00.123 UTC [61] STATEMENT:  EXPLAIN (VERBOSE, ANALYZE) select 1", "unknown"},
+		{"\u2139 fail 0", "unknown"},
+		{"    log(x, ERROR, msg)", "unknown"},
+		{"2026-12-25 00:30:00.123 UTC [61] STATEMENT:  EXPLAIN (ANALYZE, VERBOSE) select 1", "unknown"},
+		{"3 ALERT rules loaded", "unknown"},
+		// Upper case at the end of a sentence is what it talks about.
+		{"log level set to ERROR", "unknown"},
+		{"2026-12-25 07:00:00 app started with level INFO", "unknown"},
+		{"12 passed 0 FAIL", "unknown"},
+		{"healthcheck status: FAIL", "error"},
+		{"set the level (ERROR/WARN) first", "unknown"},
+		{"job returned status (ERROR)", "unknown"},
+		{"retry --ERROR x", "unknown"},
+		{"web:12: (ERROR/3) retrying", "error"},
+		// logfmt that ParseLogFmt refuses: Argo Workflows writes a key with a space.
+		{`time="2025-05-06T23:24:23.569Z" level=info msg="Workflow to be dehydrated" Workflow Size=1119`, "info"},
+		{`time="2025-05-06T23:24:23.569Z" level=error msg="error: x" Workflow Size=1119`, "error"},
+		{`time="2025-05-06T23:24:23.569Z" level=info msg="failed with error: x" Workflow Size=1119`, "info"},
+		{`2025-11-14T07:01:11.063364452Z level=error msg="Error running exec 2bdbf255470b5a38 in container"`, "error"},
+		{`[safeline-tengine] level=ERROR msg="exec cmd failed" error="signal: killed" module=client`, "error"},
+		{`grafana_1   | t=2019-04-16T08:08:32+0000 lvl=eror msg="Server shutdown" logger=server`, "error"},
+		{"INFO[0000] started level=error msg=x", "info"},
+		{"set level=debug to see more", "unknown"},
+		{"Server started level=error port=8080", "unknown"},
+		{"Starting worker with level=error concurrency=4", "unknown"},
+		{"The only setting I set is --log.level=INFO", "unknown"},
+		{"run with --loglevel=error --port=80", "unknown"},
+		// One line for each rule of the scanner that no real format above needs.
+		{"[ E ] retrying", "unknown"},
+		// npm up to v9 and node-gyp write their level as "ERR!".
+		{"npm ERR! code ELIFECYCLE", "error"},
+		{"npm ERR! app@1.0.0 start: `node index.js`", "error"},
+		{"\x1b[37;40mnpm\x1b[0m \x1b[0m\x1b[31;40mERR!\x1b[0m \x1b[0m\x1b[35merrno\x1b[0m 1", "error"},
+		{"gyp ERR! build error", "error"},
+		{"npm WARN deprecated x@1", "warn"},
+		// npm 10 and later write it in lower case, with a bare "npm error" between paragraphs.
+		{`npm error Missing script: "nope"`, "error"},
+		{"npm error", "error"},
+		{"npm error   npm run", "error"},
+		{"npm warn deprecated x@1", "warn"},
+		{"npm info using npm@11.16.0", "info"},
+		{"npm verbose title npm start", "trace"},
+		{"the npm error is gone", "unknown"},
+		{"npm run error", "unknown"},
+		{"STDERR! nothing to see", "unknown"},
+		{"the worker got ERR! from upstream", "unknown"},
+		{"PANIC! at the disk", "unknown"},
+		// Telegraf.
+		{"2022-02-26T23:03:30Z E! [inputs.ping] Error in plugin: host 2001:db8::1: ping6: illegal option -- x", "error"},
+		{"2025-12-27T10:37:45Z W! Outputs are not used in testing mode!", "warn"},
+		{"2025-12-27T10:37:45Z I! Loading config: /etc/telegraf/telegraf.conf", "info"},
+		{"2025-12-27T10:37:45Z I! [agent] retrying, last error: timeout", "info"},
+		{"2025-12-27T10:37:45+02:00 D! [agent] Initializing plugins", "debug"},
+		{"E! Online", "unknown"},
+		{"2025-12-27T10:37:45Z I am here", "unknown"},
+		{"2025-12-27 plan E! is next", "unknown"},
+		{"PANIC\tdisk full", "fatal"},
+		{"- LOG-1234 closed", "unknown"},
+		{"[ERROR] debug", "error"},
+		{"[app::ERROR] retrying", "error"},
+		{"[core:alert] retrying", "unknown"},
+		{"[07:00:00] [main/error]: retrying", "unknown"},
+		{"[07:00:00] [Worker (2)/INFO]: retrying", "info"},
+		{"[note: only in v2]", "unknown"},
+		{`it is "error" now`, "unknown"},
+		{"worker INFO: retrying after error: timeout", "info"},
+		{"worker\tWARN\tretrying", "warn"},
+		{"level:error, retrying", "error"},
+		{"app:info\tretrying", "info"},
+		{"it went from WARN to ERROR now", "unknown"},
+		{"retrying. failed, stopped; WARN is not ERROR here", "unknown"},
+		{"- 1766622600 2026 12 25 node_12 CPU RAS KERNEL INFO retrying after ERROR state", "info"},
+		{"  <Debug>true</Debug>", "unknown"},
+		{`<?xml version="1.0"?><Error><Code>NoSuchKey</Code></Error>`, "unknown"},
+		{"job (try 2 [ERROR] timeout) done", "error"},
+		{"<-- [error] x -->", "error"},
+		{"[[ERROR]] x", "error"},
+		{"parse error: unexpected INFO token", "error"},
+		{"[AUDIT LOG] 2026-12-25 00:30:00.123 [W] disk almost full", "warn"},
+		{"2026-12-25 07:00:00 FTL started", "unknown"},
+		// A Rust module path is not a level, the bracket after it is.
+		{"[2026-12-25 00:30:00.123][app::error][DEBUG] tick", "debug"},
+		{"[2026-12-25][00:30:00][tower_http::trace::on_failure][ERROR] response failed", "error"},
+		{"[core:error] [pid 7] AH00094: retrying", "error"},
+		{"[core:error] [INFO] retrying", "info"},
+		{"[09:58:00 INF] [Error] is a component", "info"},
+		// A progress line is cleared with a carriage return.
+		{"[1/4] pulling\r[4/4] pulling\r\x1b[2KERROR: pull failed", "error"},
+		{"\r\x1b[KERROR: could not find a version", "error"},
+		{"2026-12-25T00:30:00Z E0806 14:55:55.980915       1 fsHandler.go:121] failed", "error"},
+		{"app:ERROR|retrying", "error"},
+		{"Thu Dec 25 07:00:00 CET 2026 worker WARN retrying, error: timeout", "warn"},
+		{"Stack trace:", "unknown"},
+		{"    err := retry()", "unknown"},
+		{"error_count 3", "unknown"},
+		{"error.log rotated", "unknown"},
+		{"the default changed (note: only in v2)", "unknown"},
+		{"it is slower \u2014 note that it retries", "unknown"},
 		// Negative tests: ordinary prose containing level words or 'fail' prefix.
 		{"ordinary prose containing notice", "unknown"},
 		{"ordinary prose containing critical", "unknown"},
@@ -422,6 +480,37 @@ func TestGuessLogLevel(t *testing.T) {
 			actual := guessLogLevel(&container.LogEvent{Message: test.input})
 			if actual != test.expected {
 				t.Errorf("Expected %s, got %s", test.expected, actual)
+			}
+			if line, ok := test.input.(string); ok {
+				assertErrorLineAgrees(t, ts+line)
+			}
+		})
+	}
+}
+
+// A line can be a megabyte long, so the scan must not look for the end of the
+// line again at every bracket.
+func TestGuessLongLine(t *testing.T) {
+	start := time.Now()
+	guessFromString(strings.Repeat("[", container.MaxLogLineBytes))
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("took %s", took)
+	}
+}
+
+// Level-less lines are the slow case: the guesser reads them to the end.
+func BenchmarkGuessLogLevel(b *testing.B) {
+	for _, bench := range []struct{ name, message string }{
+		{"prefix", "INFO request handled path=/v1/orders/123456 status=200 duration=12ms"},
+		{"midline", "2026-12-23 07:00:00.000  INFO 1 --- [main] c.e.App : Started App in 3 seconds"},
+		{"levelless", `10.0.0.1 - - [23/Dec/2026:07:00:00 +0000] "GET /index.html HTTP/1.1" 200 1234 "-" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)"`},
+		{"json", `{"level":"info","msg":"request handled","path":"/v1/orders","status":200}`},
+	} {
+		event := createEvent(ts+bench.message, container.STDOUT)
+		b.Run(bench.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				guessLogLevel(event)
 			}
 		})
 	}

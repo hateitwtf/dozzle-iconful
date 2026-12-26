@@ -21,6 +21,7 @@ declare global {
   const K8sNamespace: typeof import('./stores/k8s').K8sNamespace
   const K8sOwner: typeof import('./stores/k8s').K8sOwner
   const LOG_COOLDOWN_STOPS: typeof import('./composable/notifications/alertForm').LOG_COOLDOWN_STOPS
+  const LoggedNumber: typeof import('./utils/index').LoggedNumber
   const MARKER_START_SLACK_MS: typeof import('./composable/logs/updateMarkers').MARKER_START_SLACK_MS
   const MAX_ASKED: typeof import('./composable/cloud/cloudFindings').MAX_ASKED
   const MAX_BUCKETS: typeof import('./composable/cloud/alertsTimeline').MAX_BUCKETS
@@ -296,6 +297,7 @@ declare global {
   const orderHosts: typeof import('./composable/nav/hostOrder').orderHosts
   const ownerMembershipLabel: typeof import('./stores/k8s').ownerMembershipLabel
   const ownsViewContext: typeof import('@/composable/logs/viewContext').ownsViewContext
+  const parseLogJson: typeof import('./utils/index').parseLogJson
   const parseMessage: typeof import('./composable/logs/loadBetween').parseMessage
   const parseRange: typeof import('./composable/logs/timeRange').parseRange
   const parseSince: typeof import('./composable/logs/timeRange').parseSince
@@ -701,6 +703,7 @@ declare global {
   const useWindowSize: typeof import('@vueuse/core').useWindowSize
   const visibleKeysForContainer: typeof import('./composable/app/storage').visibleKeysForContainer
   const volumeColumns: typeof import('./composable/cloud/searchVolume').volumeColumns
+  const waitDays: typeof import('./composable/containers/updatePolicy').waitDays
   const watch: typeof import('vue').watch
   const watchArray: typeof import('@vueuse/core').watchArray
   const watchAtMost: typeof import('@vueuse/core').watchAtMost
@@ -890,6 +893,7 @@ declare module 'vue' {
     readonly K8sNamespace: UnwrapRef<typeof import('./stores/k8s')['K8sNamespace']>
     readonly K8sOwner: UnwrapRef<typeof import('./stores/k8s')['K8sOwner']>
     readonly LOG_COOLDOWN_STOPS: UnwrapRef<typeof import('./composable/notifications/alertForm')['LOG_COOLDOWN_STOPS']>
+    readonly LoggedNumber: UnwrapRef<typeof import('./utils/index')['LoggedNumber']>
     readonly MARKER_START_SLACK_MS: UnwrapRef<typeof import('./composable/logs/updateMarkers')['MARKER_START_SLACK_MS']>
     readonly MAX_ASKED: UnwrapRef<typeof import('./composable/cloud/cloudFindings')['MAX_ASKED']>
     readonly MAX_BUCKETS: UnwrapRef<typeof import('./composable/cloud/alertsTimeline')['MAX_BUCKETS']>
@@ -1151,6 +1155,7 @@ declare module 'vue' {
     readonly onWatcherCleanup: UnwrapRef<typeof import('vue')['onWatcherCleanup']>
     readonly orderHosts: UnwrapRef<typeof import('./composable/nav/hostOrder')['orderHosts']>
     readonly ownerMembershipLabel: UnwrapRef<typeof import('./stores/k8s')['ownerMembershipLabel']>
+    readonly parseLogJson: UnwrapRef<typeof import('./utils/index')['parseLogJson']>
     readonly parseMessage: UnwrapRef<typeof import('./composable/logs/loadBetween')['parseMessage']>
     readonly parseRange: UnwrapRef<typeof import('./composable/logs/timeRange')['parseRange']>
     readonly parseSince: UnwrapRef<typeof import('./composable/logs/timeRange')['parseSince']>
@@ -1549,6 +1554,7 @@ declare module 'vue' {
     readonly useWindowSize: UnwrapRef<typeof import('@vueuse/core')['useWindowSize']>
     readonly visibleKeysForContainer: UnwrapRef<typeof import('./composable/app/storage')['visibleKeysForContainer']>
     readonly volumeColumns: UnwrapRef<typeof import('./composable/cloud/searchVolume')['volumeColumns']>
+    readonly waitDays: UnwrapRef<typeof import('./composable/containers/updatePolicy')['waitDays']>
     readonly watch: UnwrapRef<typeof import('vue')['watch']>
     readonly watchArray: UnwrapRef<typeof import('@vueuse/core')['watchArray']>
     readonly watchAtMost: UnwrapRef<typeof import('@vueuse/core')['watchAtMost']>

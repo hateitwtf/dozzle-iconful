@@ -89,6 +89,9 @@ type SetupConfig struct {
 	// UpdateContainers is the mode from --update-containers or its env var, nil
 	// when dozzle.yml decides.
 	UpdateContainers *string
+	// AutoUpdateDelay is the days from --auto-update-delay or its env var, nil
+	// when dozzle.yml decides.
+	AutoUpdateDelay *int
 	// AutoPruneMode and AutoPruneTime are the clean up schedule from
 	// --auto-cleanup and --auto-cleanup-time, each nil when dozzle.yml decides.
 	AutoPruneMode *string
@@ -456,7 +459,7 @@ func createRouter(h *handler) *chi.Mux {
 				// MCP (Model Context Protocol) endpoint
 				if h.config.EnableMCP && mcpOAuth == nil {
 					mcpServer := dozzle_mcp.NewServer(h.hostService, h.config.Labels, h.config.Version)
-					r.Mount("/mcp", mcpServer.Handler())
+					r.Mount("/mcp", mcpServer.Handler(basePrefix(h.config.Base)))
 				}
 
 				// What the consent page asks and answers.
@@ -471,7 +474,7 @@ func createRouter(h *handler) *chi.Mux {
 			// client needs to start signing in.
 			if mcpOAuth != nil {
 				mcpServer := dozzle_mcp.NewServer(h.hostService, h.config.Labels, h.config.Version)
-				r.With(mcpoauth.CORS, mcpOAuth.Middleware).Mount("/mcp", mcpServer.Handler())
+				r.With(mcpoauth.CORS, mcpOAuth.Middleware).Mount("/mcp", mcpServer.Handler(basePrefix(h.config.Base)))
 
 				// Public: they are how an MCP client gets a token in the first place.
 				r.With(mcpoauth.CORS).Post("/oauth/register", mcpOAuth.Register)

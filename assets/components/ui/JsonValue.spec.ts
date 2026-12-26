@@ -3,6 +3,7 @@
  */
 import { mount } from "@vue/test-utils";
 import { describe, expect, test } from "vitest";
+import { LoggedNumber } from "@/utils";
 import JsonValue from "./JsonValue.vue";
 
 // indent < 0 forces the compact inline rendering, which is deterministic to assert.
@@ -30,6 +31,12 @@ describe("<JsonValue /> primitives", () => {
   test("number", () => {
     const wrapper = inline(42);
     expect(wrapper.text()).toBe("42");
+    expect(wrapper.find(".json-number").exists()).toBe(true);
+  });
+
+  test("integer above 2^53", () => {
+    const wrapper = inline(new LoggedNumber("1872934567890123457"));
+    expect(wrapper.text()).toBe("1872934567890123457");
     expect(wrapper.find(".json-number").exists()).toBe(true);
   });
 

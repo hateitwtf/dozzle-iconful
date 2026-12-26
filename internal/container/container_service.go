@@ -43,6 +43,44 @@ func (c *ContainerService) StreamLogs(ctx context.Context, from time.Time, stdTy
 	return c.clientService.StreamLogs(ctx, c.Container, from, stdTypes, events)
 }
 
+const (
+	// StatsHold is how long HoldStats stays subscribed. An agent needs a few seconds
+	// to open the stream.
+	StatsHold = 10 * time.Second
+	// FirstStatWait is how long a caller waits for a first sample. A host that sent
+	// none by then has none to send, like Kubernetes without metrics-server.
+	FirstStatWait = 5 * time.Second
+)
+
+// HoldStats starts the stats collector of this container's host, or restarts its idle
+// timer, since stats only stream while someone wants them. It stays subscribed for
+// StatsHold even when ctx ends first. The returned channel carries this container's
+// samples until then. Nobody has to read it.
+func (c *ContainerService) HoldStats(ctx context.Context) <-chan ContainerStat {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), StatsHold)
+	host := make(chan ContainerStat, 64)
+	own := make(chan ContainerStat, 8)
+	c.clientService.SubscribeStats(ctx, host)
+	go func() {
+		defer cancel()
+		defer close(own)
+		for {
+			select {
+			case stat := <-host:
+				if stat.ID == c.Container.ID {
+					select {
+					case own <- stat:
+					default:
+					}
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return own
+}
+
 // HealthLog reads the container's recent healthcheck runs live from the
 // engine. A host that cannot read them returns errors.ErrUnsupported.
 func (c *ContainerService) HealthLog(ctx context.Context) ([]HealthProbe, error) {

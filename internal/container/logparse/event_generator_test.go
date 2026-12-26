@@ -518,6 +518,43 @@ func TestEventGenerator_OrphanNotSkipped_NearContainerStart(t *testing.T) {
 	assert.Equal(t, "at line 99", fragments[1].Message)
 }
 
+// A slow app prints its first lines long after the start, and a restarted
+// container's log begins long before it. A read from the start keeps them both.
+func TestEventGeneratorSince_KeepsTheStartOfTheLog(t *testing.T) {
+	created := time.Date(2020, 5, 13, 10, 0, 0, 0, time.UTC)
+	restarted := created.Add(24 * time.Hour)
+	const firstLine = "Welcome to the app"
+
+	tests := []struct {
+		name string
+		from time.Time
+		at   time.Time // when the first line was printed
+		want string
+	}{
+		{"whole log", time.Time{}, created.Add(8 * time.Second), firstLine},
+		{"from creation", created, created.Add(8 * time.Second), firstLine},
+		{"from the current run", restarted, restarted.Add(8 * time.Second), firstLine},
+		{"from just before the current run", restarted.Add(-time.Millisecond), restarted.Add(8 * time.Second), firstLine},
+		{"from the first run into the current one", restarted.Add(-time.Hour), restarted.Add(-time.Minute), "INFO ready"},
+		{"from the middle of the first run", created.Add(time.Hour), created.Add(2 * time.Hour), "INFO ready"},
+		{"from the middle of the current run", restarted.Add(time.Hour), restarted.Add(2 * time.Hour), "INFO ready"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			at := tt.at.Format(time.RFC3339Nano)
+			reader := &mockLogReader{
+				messages: []string{at + " " + firstLine, at + " INFO ready"},
+				types:    []container.StdType{container.STDOUT, container.STDOUT},
+			}
+			c := container.Container{Created: created, StartedAt: restarted}
+
+			event := <-NewEventGeneratorSince(t.Context(), reader, c, tt.from).Events
+			require.NotNil(t, event)
+			assert.Equal(t, tt.want, event.Message)
+		})
+	}
+}
+
 // Tests for orphan NOT skipped: leading levelless lines are emitted when no real logs follow.
 func TestEventGenerator_OrphanNotSkipped_AllLevellessLines(t *testing.T) {
 	baseTime := "2020-05-13T18:55:37.772853839Z"
@@ -609,4 +646,86 @@ func TestEventGenerator_NoGroupingWhenTimestampGap(t *testing.T) {
 	event2 := <-g.Events
 	require.NotNil(t, event2)
 	assert.Equal(t, container.LogTypeSingle, event2.Type)
+}
+
+// cancelledReader returns one more line once the context is cancelled, like a
+// read that was in flight, and never an error.
+type cancelledReader struct{ ctx context.Context }
+
+func (r cancelledReader) Read() (string, container.StdType, error) {
+	<-r.ctx.Done()
+	return "2026-12-23T07:00:00Z plain line", container.STDOUT, nil
+}
+
+func TestEventGenerator_StopsOnCancel(t *testing.T) {
+	// The reader goroutine picks at random between sending the line and seeing the
+	// cancelled context, so try a few times.
+	for range 20 {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			g := NewEventGenerator(ctx, cancelledReader{ctx}, container.Container{})
+			cancel()
+			g.wg.Wait()
+		})
+	}
+}
+
+func TestEventGenerator_CrashHeaders(t *testing.T) {
+	const at = "2026-12-25T10:00:00.000000000Z "
+	python := []string{"Traceback (most recent call last):", `  File "a.py", line 4, in <module>`, `    int("x")`, "ValueError: invalid literal for int() with base 10: 'x'"}
+	golang := []string{"panic: boom", "", "goroutine 1 [running]:", "main.main()", "\t/a/main.go:3 +0x4c", "exit status 2"}
+	for _, test := range []struct {
+		name   string
+		lines  []string
+		levels []string // of the entries that come out
+	}{
+		{"python", python, []string{"error"}},
+		{"go", golang, []string{"error"}},
+		{"crash right after an info line", append([]string{"INFO starting"}, golang...), []string{"info", "error"}},
+		{"traceback logged with an error", append([]string{"ERROR job failed"}, python...), []string{"error"}},
+		{"traceback logged with a warning", append([]string{"WARNING job failed"}, python...), []string{"warn"}},
+		{"traceback logged at debug", append([]string{"DEBUG retry 1 failed"}, python...), []string{"debug"}},
+		{"crash right after a warning", append([]string{"WARN disk low"}, golang...), []string{"warn", "error"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reader := &mockLogReader{}
+			for _, line := range test.lines {
+				reader.messages = append(reader.messages, at+line+"\n")
+				reader.types = append(reader.types, container.STDERR)
+			}
+			var levels []string
+			for event := range NewEventGenerator(context.Background(), reader, container.Container{}).Events {
+				levels = append(levels, event.Level)
+			}
+			assert.Equal(t, test.levels, levels)
+		})
+	}
+}
+
+func TestEventGenerator_LevellessLineIsNotHeldBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Near the container start, so skipOrphanedLines does not peek either.
+		start := time.Now()
+		reader := &steadyLevellessReader{ctx: t.Context(), base: start, delay: time.Second}
+		g := NewEventGenerator(t.Context(), reader, container.Container{StartedAt: start})
+		<-g.Events
+		assert.Equal(t, time.Second, time.Since(start))
+	})
+}
+
+func TestEventGenerator_GroupStaysInOneStream(t *testing.T) {
+	const at = "2026-12-25T10:00:00.000000000Z "
+	reader := &mockLogReader{
+		messages: []string{at + "ERROR db failed\n", at + "  at foo()\n", at + "GET /health 200\n"},
+		types:    []container.StdType{container.STDERR, container.STDERR, container.STDOUT},
+	}
+	var events []*container.LogEvent
+	for event := range NewEventGenerator(context.Background(), reader, container.Container{}).Events {
+		events = append(events, event)
+	}
+	require.Len(t, events, 2)
+	assert.Equal(t, container.LogTypeGroup, events[0].Type)
+	assert.Equal(t, "GET /health 200", events[1].Message)
+	assert.Equal(t, "unknown", events[1].Level)
+	assert.Equal(t, "stdout", events[1].Stream)
 }

@@ -1,6 +1,7 @@
 package search
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -25,10 +26,21 @@ func NewPatternMatcher(re *regexp.Regexp, markerStart, markerEnd string) *Patter
 	}
 }
 
-// CreateRegex compiles a regex pattern with optional case-insensitive flag
-func CreateRegex(pattern string, caseInsensitive bool) (*regexp.Regexp, error) {
+// escapeSequence matches a backslash and the character after it, which is syntax
+// and not text. The class name in `\p{Lu}` stays, since it can ask for upper case.
+var escapeSequence = regexp.MustCompile(`\\.`)
+
+// hasUpperCase reports whether the text a pattern looks for has an upper-case
+// letter. The S in `timeout\S+` is not one.
+func hasUpperCase(pattern string) bool {
+	text := escapeSequence.ReplaceAllString(pattern, "")
+	return text != strings.ToLower(text)
+}
+
+// ParseRegex compiles a search. It ignores case unless the search has an upper-case letter.
+func ParseRegex(pattern string) (*regexp.Regexp, error) {
 	flags := ""
-	if caseInsensitive || pattern == strings.ToLower(pattern) {
+	if !hasUpperCase(pattern) {
 		flags = "(?i)"
 	}
 
@@ -124,7 +136,7 @@ func (pm *PatternMatcher) markMapAny(fields container.Fields[any]) bool {
 				found = true
 			}
 
-		case int, float64, bool:
+		case int, float64, json.Number, bool:
 			formatted := fmt.Sprintf("%v", container.ReadableNumbers(value))
 			if pm.Regex.MatchString(formatted) {
 				fields[i].Value = pm.Regex.ReplaceAllString(formatted, pm.MarkerStart+"$0"+pm.MarkerEnd)
@@ -158,7 +170,7 @@ func (pm *PatternMatcher) markMap(data map[string]any) bool {
 				found = true
 			}
 
-		case int, float64, bool:
+		case int, float64, json.Number, bool:
 			formatted := fmt.Sprintf("%v", container.ReadableNumbers(value))
 			if pm.Regex.MatchString(formatted) {
 				data[key] = pm.Regex.ReplaceAllString(formatted, pm.MarkerStart+"$0"+pm.MarkerEnd)
@@ -192,7 +204,7 @@ func (pm *PatternMatcher) markArray(data []any) bool {
 				found = true
 				data[i] = replaced
 			}
-		case int, float64, bool:
+		case int, float64, json.Number, bool:
 			formatted := fmt.Sprintf("%v", container.ReadableNumbers(value))
 			if pm.Regex.MatchString(formatted) {
 				data[i] = pm.Regex.ReplaceAllString(formatted, pm.MarkerStart+"$0"+pm.MarkerEnd)

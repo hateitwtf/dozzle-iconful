@@ -14,7 +14,7 @@ interface BrowseResponse {
 function escapeValues(value: unknown): unknown {
   if (typeof value === "string") return escapeHtml(value);
   if (Array.isArray(value)) return value.map(escapeValues);
-  if (value && typeof value === "object") {
+  if (isObject(value)) {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, escapeValues(v)]));
   }
   return value;
@@ -42,7 +42,7 @@ export function hitToLogEvent(hit: CloudLogHit, id: number): LogEvent {
   const trimmed = hit.message.trim();
   if (trimmed.startsWith("{")) {
     try {
-      const parsed = JSON.parse(trimmed);
+      const parsed = parseLogJson(trimmed);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
         return { ...base, t: "complex", m: escapeValues(parsed) as LogEvent["m"] };
     } catch {

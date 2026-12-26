@@ -2,7 +2,6 @@ package logparse
 
 import (
 	"context"
-	"fmt"
 	"hash/fnv"
 	"math"
 	"strings"
@@ -24,24 +23,39 @@ type EventGenerator struct {
 	buffer      chan *container.LogEvent
 	wg          sync.WaitGroup
 	containerID string
+	createdAt   time.Time
 	startedAt   time.Time
-	ctx         context.Context
+	// since is where a read that returns every line from there on begins. It is
+	// nil when the reader may have left earlier lines out, as a tail does.
+	since *time.Time
+	ctx   context.Context
 }
-
-var ErrBadHeader = fmt.Errorf("dozzle/docker: unable to read header")
 
 type LogReader interface {
 	Read() (string, container.StdType, error)
 }
 
 func NewEventGenerator(ctx context.Context, reader LogReader, c container.Container) *EventGenerator {
+	return newEventGenerator(ctx, reader, c, nil)
+}
+
+// NewEventGeneratorSince is NewEventGenerator for a reader that returns every
+// line since from. A read that covers the start of the log, or of the current
+// run, keeps its leading lines however late they were printed.
+func NewEventGeneratorSince(ctx context.Context, reader LogReader, c container.Container, from time.Time) *EventGenerator {
+	return newEventGenerator(ctx, reader, c, &from)
+}
+
+func newEventGenerator(ctx context.Context, reader LogReader, c container.Container, since *time.Time) *EventGenerator {
 	generator := &EventGenerator{
 		reader:      reader,
 		buffer:      make(chan *container.LogEvent, 100),
 		Errors:      make(chan error, 1),
 		Events:      make(chan *container.LogEvent),
 		containerID: c.ID,
+		createdAt:   c.Created,
 		startedAt:   c.StartedAt,
+		since:       since,
 		ctx:         ctx,
 	}
 	generator.wg.Add(2)
@@ -113,13 +127,23 @@ const maxOrphanLines = 1000
 // and the rest starts a new one.
 const maxGroupLines = 1000
 
+// isFirstLine reports whether the first event of a read is also the first line
+// of the log or of the current run, because the read covers its start.
+func (g *EventGenerator) isFirstLine(first *container.LogEvent) bool {
+	if g.since == nil {
+		return false
+	}
+	return !g.since.After(g.createdAt) ||
+		!g.since.After(g.startedAt) && first.Timestamp >= g.startedAt.UnixMilli()
+}
+
 // skipOrphanedLines drains leading simple events without a level that look
 // like orphaned continuation lines from a group already emitted in a prior
 // fetch. Returns the first non-orphan event (or nil if the stream ends).
 // If no non-orphan event arrives (stream ends, times out waiting, or the run
 // exceeds maxOrphanLines), the buffered events are emitted as singles — they
-// weren't really orphans. Lines near the container start time are never
-// skipped since nothing can precede them.
+// weren't really orphans. Lines near the container start time, or in a read
+// that covers the start, are never skipped since nothing can precede them.
 func (g *EventGenerator) skipOrphanedLines() *container.LogEvent {
 	var orphanBuffer []*container.LogEvent
 	var lastTimestamp int64
@@ -128,6 +152,10 @@ func (g *EventGenerator) skipOrphanedLines() *container.LogEvent {
 	current := g.nextEvent()
 	if current == nil {
 		return nil
+	}
+
+	if g.isFirstLine(current) {
+		return current
 	}
 
 	// If the first event is near the container start, there can't be prior
@@ -222,6 +250,15 @@ loop:
 			continue
 		}
 
+		// A line without a level cannot start a group, so don't hold it for the peek timeout.
+		if len(pendingGroup) == 0 && !current.HasLevel() {
+			current.Type = container.LogTypeSingle
+			if !g.emit(current) {
+				break loop
+			}
+			continue
+		}
+
 		// Simple log - peek ahead to decide grouping
 		next := g.peek()
 
@@ -278,13 +315,22 @@ func canStartGroup(current, next *container.LogEvent) bool {
 
 // canContinueGroup checks if next can be appended after prev in a group.
 // Lines without a level always continue the group. Lines with the same level
-// as the group also continue it (e.g. repeated error lines in a stack trace).
+// as the group also continue it (e.g. repeated error lines in a stack trace), and
+// so does a Python traceback, which loggers print after a message of any level.
+// The other crash headers are only printed when the program dies.
+// A line of the other stream is a different message, however close in time.
 func canContinueGroup(prev, next *container.LogEvent, groupLevel string) bool {
-	return (!next.HasLevel() || next.Level == groupLevel) && prev.IsCloseToTime(next)
+	if prev.Stream != next.Stream {
+		return false
+	}
+	message, _ := next.Message.(string)
+	return (!next.HasLevel() || next.Level == groupLevel || strings.HasPrefix(message, traceback)) && prev.IsCloseToTime(next)
 }
 
 func (g *EventGenerator) consumeReader() {
 	defer g.wg.Done()
+	// On every return, a cancelled context included: processBuffer waits on it.
+	defer close(g.buffer)
 
 	for {
 		message, streamType, readerError := g.reader.Read()
@@ -303,11 +349,8 @@ func (g *EventGenerator) consumeReader() {
 		}
 
 		if readerError != nil {
-			if readerError != ErrBadHeader {
-				g.Errors <- readerError
-				close(g.buffer)
-				return
-			}
+			g.Errors <- readerError
+			return
 		}
 	}
 }

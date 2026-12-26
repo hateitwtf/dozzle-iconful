@@ -629,9 +629,14 @@ func (d *Client) ContainerStats(ctx context.Context, id string, stats chan<- con
 	defer response.Body.Close()
 	decoder := json.NewDecoder(response.Body)
 	var v *docker.StatsResponse
-	for {
+	for first := true; ; first = false {
 		if err := decoder.Decode(&v); err != nil {
 			return err
+		}
+		// A new stream's first frame has no previous reading, so its CPU percent would be
+		// the average since the host booted.
+		if first && v.PreCPUStats.CPUUsage.TotalUsage == 0 {
+			continue
 		}
 
 		var (
@@ -708,6 +713,18 @@ func (d *Client) ContainerLogs(ctx context.Context, id string, since time.Time, 
 	}
 
 	return reader, nil
+}
+
+// FollowLogs follows a container's log from since on. Unlike ContainerLogs it has no
+// limit on the lines already written, so a stream opened again skips none.
+func (d *Client) FollowLogs(ctx context.Context, id string, since time.Time, stdType container.StdType) (io.ReadCloser, error) {
+	return d.cli.ContainerLogs(ctx, id, client.ContainerLogsOptions{
+		ShowStdout: stdType&container.STDOUT != 0,
+		ShowStderr: stdType&container.STDERR != 0,
+		Follow:     true,
+		Timestamps: true,
+		Since:      since.Format(time.RFC3339Nano),
+	})
 }
 
 func (d *Client) ContainerEvents(ctx context.Context, messages chan<- container.ContainerEvent) error {

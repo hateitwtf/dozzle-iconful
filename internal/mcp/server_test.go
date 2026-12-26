@@ -2,10 +2,13 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +28,7 @@ type mockHostService struct {
 	listErrs   []error
 	logEvents  []*container.LogEvent
 	logErr     error
+	stats      func(ctx context.Context, stats chan<- container.ContainerStat)
 	// logsByTime streams only the events inside the requested range.
 	logsByTime bool
 
@@ -38,6 +42,13 @@ type stubClientService struct {
 	events []*container.LogEvent
 	err    error
 	byTime bool
+	stats  func(ctx context.Context, stats chan<- container.ContainerStat)
+}
+
+func (s *stubClientService) SubscribeStats(ctx context.Context, stats chan<- container.ContainerStat) {
+	if s.stats != nil {
+		s.stats(ctx, stats)
+	}
 }
 
 func (s *stubClientService) LogsBetweenDates(ctx context.Context, _ container.Container, from time.Time, to time.Time, _ container.StdType) (<-chan *container.LogEvent, error) {
@@ -76,7 +87,7 @@ func (m *mockHostService) FindContainer(host string, id string, labels container
 	}
 	for _, c := range m.containers {
 		if c.ID == id && c.Host == host {
-			stub := &stubClientService{events: m.logEvents, err: m.logErr, byTime: m.logsByTime}
+			stub := &stubClientService{events: m.logEvents, err: m.logErr, byTime: m.logsByTime, stats: m.stats}
 			return container.NewContainerService(stub, c), nil
 		}
 	}
@@ -277,6 +288,43 @@ func TestGetContainerStats(t *testing.T) {
 	assert.Contains(t, text, "2048000")
 }
 
+func TestGetContainerStatsStartsCollector(t *testing.T) {
+	var subscribed atomic.Int32
+	svc := &mockHostService{
+		containers: []container.Container{{ID: "abc123", Name: "web", Host: "local", State: "running", Stats: utils.NewRingBuffer[container.ContainerStat](300)}},
+		stats: func(ctx context.Context, stats chan<- container.ContainerStat) {
+			subscribed.Add(1)
+			go func() {
+				for i := 1; i <= 5; i++ {
+					stats <- container.ContainerStat{ID: "other", CPUPercent: 99}
+					stats <- container.ContainerStat{ID: "abc123", CPUPercent: float64(i)}
+				}
+			}()
+		},
+	}
+	session := connectTestClient(t, NewServer(svc, nil, "test"))
+
+	text, isErr := callText(t, session, "get_container_stats", map[string]any{"container_id": "abc123"})
+	assert.False(t, isErr)
+	assert.Contains(t, text, `"dataPoints":3`)
+	assert.Contains(t, text, `"cpuPercent":1,`)
+	assert.NotContains(t, text, "99", "samples of other containers on the host are left out")
+
+	// with history there is nothing to wait for, but the call still renews the idle timer
+	svc.containers[0].Stats = utils.RingBufferFrom(300, []container.ContainerStat{{ID: "abc123", CPUPercent: 25.5}})
+	svc.stats = func(context.Context, chan<- container.ContainerStat) { subscribed.Add(1) }
+	text, _ = callText(t, session, "get_container_stats", map[string]any{"container_id": "abc123"})
+	assert.Contains(t, text, `"dataPoints":1`)
+	assert.EqualValues(t, 2, subscribed.Load())
+
+	// a stopped container never sends a sample, so it is not waited for
+	svc.containers[0].State = "exited"
+	svc.containers[0].Stats = nil
+	text, _ = callText(t, session, "get_container_stats", map[string]any{"container_id": "abc123"})
+	assert.Contains(t, text, `"dataPoints":0`)
+	assert.EqualValues(t, 2, subscribed.Load())
+}
+
 func TestGetContainerStatsNotFound(t *testing.T) {
 	svc := &mockHostService{
 		containers: []container.Container{},
@@ -364,7 +412,7 @@ func TestNewServerRegistersTools(t *testing.T) {
 // serves that version over a stateless handler.
 func TestHandlerServesLatestProtocol(t *testing.T) {
 	s := NewServer(&mockHostService{}, nil, "v1.0.0")
-	srv := httptest.NewServer(s.Handler())
+	srv := httptest.NewServer(s.Handler(""))
 	defer srv.Close()
 
 	ctx := context.Background()
@@ -643,7 +691,7 @@ func TestContainerToolsAcceptNameWithoutHost(t *testing.T) {
 	svc := &mockHostService{
 		containers: []container.Container{
 			{ID: "abc123", Name: "web", State: "running", Host: "local"},
-			{ID: "def456", Name: "db", State: "running", Host: "local"},
+			{ID: "def456", Name: "db", State: "running", Host: "local", Stats: utils.RingBufferFrom(300, []container.ContainerStat{{CPUPercent: 1}})},
 		},
 		logEvents: []*container.LogEvent{
 			{Type: container.LogTypeSingle, RawMessage: "hello from web", Timestamp: 1},
@@ -871,4 +919,108 @@ func TestSearchFindsLargeNumbersInJSONLogs(t *testing.T) {
 	text := messageToSearchString(fields)
 	assert.Contains(t, text, "1234567")
 	assert.Contains(t, text, `say "hi"`)
+}
+
+func TestLogEntryKeepsTheDigitsOfLargeIntegers(t *testing.T) {
+	fields, err := container.ParseFields([]byte(`{"msg":"order paid","order_id":1872934567890123457}`))
+	require.NoError(t, err)
+	entry := newLogEntry(&container.LogEvent{Type: container.LogTypeComplex, Message: fields})
+	assert.Contains(t, messageToSearchString(entry.Message), "1872934567890123457")
+	text, err := encodeLogEntries([]mcpLogEntry{entry})
+	require.NoError(t, err)
+	assert.Contains(t, text, `"order_id":1872934567890123457`)
+}
+
+// withHeaders plays a reverse proxy that adds headers to every request.
+type withHeaders map[string]string
+
+func (h withHeaders) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	for k, v := range h {
+		r.Header.Set(k, v)
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// Links are built from the HTTP request, so these go through the HTTP handler.
+func TestLinks(t *testing.T) {
+	at := time.Date(2026, 10, 28, 4, 20, 0, 123_000_000, time.UTC)
+	svc := &mockHostService{
+		containers: []container.Container{
+			{ID: "abc123def456", Name: "web", State: "running", Host: "local"},
+			{ID: "ns/pod", Name: "db", State: "running", Host: "local"},
+		},
+		logEvents: []*container.LogEvent{
+			{Id: 4294967295, Type: container.LogTypeSingle, RawMessage: "hello", Timestamp: at.UnixMilli()},
+			{Type: container.LogTypeSingle, RawMessage: "hello without an id", Timestamp: at.UnixMilli()},
+		},
+	}
+	proxy := withHeaders{"X-Forwarded-Proto": "https", "X-Forwarded-Host": "logs.example.com"}
+
+	for _, tt := range []struct {
+		name, base string
+		headers    withHeaders
+		want       string // "" is the test server's own address
+	}{
+		{"root", "", nil, ""},
+		{"base path", "/dozzle", nil, ""},
+		{"behind a proxy", "", proxy, "https://logs.example.com"},
+		{"behind a proxy with a base path", "/dozzle", proxy, "https://logs.example.com"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(NewServer(svc, nil, "test").Handler(tt.base))
+			defer srv.Close()
+			client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.1"}, nil)
+			session, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{
+				Endpoint: srv.URL, HTTPClient: &http.Client{Transport: tt.headers},
+			}, nil)
+			require.NoError(t, err)
+			defer session.Close()
+
+			want := tt.want
+			if want == "" {
+				want = srv.URL
+			}
+			want += tt.base
+
+			text, _ := callText(t, session, "list_containers", map[string]any{})
+			assert.Contains(t, text, `"url":"`+want+`/container/abc123def456"`)
+			assert.Contains(t, text, `"url":"`+want+`/container/ns%2Fpod"`)
+
+			for tool, args := range map[string]map[string]any{
+				"get_container_logs":    {"container_id": "web"},
+				"search_container_logs": {"container_id": "web", "query": "hello"},
+			} {
+				text, isErr := callText(t, session, tool, args)
+				require.False(t, isErr, text)
+				assert.Equal(t, 1, strings.Count(text, "://"), "one pattern for the whole answer")
+
+				var entry struct {
+					ID        json.Number `json:"id"`
+					Timestamp string      `json:"timestamp"`
+				}
+				var pattern string
+				for line := range strings.Lines(text) {
+					if strings.Contains(line, `"message":"hello"`) {
+						require.NoError(t, json.Unmarshal([]byte(line), &entry))
+					}
+					if strings.Contains(line, "without an id") {
+						assert.NotContains(t, line, `"id"`)
+					}
+					if i := strings.Index(line, "http"); i >= 0 {
+						pattern = strings.TrimSpace(line[i:])
+					}
+				}
+				link := strings.NewReplacer("{timestamp}", entry.Timestamp, "{id}", entry.ID.String()).Replace(pattern)
+				assert.Equal(t, want+"/container/abc123def456/time/2026-10-28T04:20:00.123Z?logId=4294967295", link, tool)
+			}
+
+			text, _ = callText(t, session, "search_container_logs", map[string]any{"container_id": "web", "query": "nope"})
+			assert.Contains(t, text, "no matches")
+			assert.NotContains(t, text, "/container/")
+			text, _ = callText(t, session, "get_container_logs", map[string]any{"container_id": "web", "level": "error"})
+			assert.Contains(t, text, "no logs")
+			assert.NotContains(t, text, "/container/")
+		})
+	}
 }

@@ -154,7 +154,7 @@
                     v-if="isChartable(value) && container"
                     class="chart-btn"
                     :title="$t('log-details.chart-field', { field: key.join('.') })"
-                    @click="chartField(key)"
+                    @click="chartField(key, Number(value))"
                   >
                     <ph:chart-line-up class="size-3.5" />
                   </button>
@@ -206,11 +206,12 @@ const firstSeenText = computed(() =>
   firstSeen.value?.toLocaleString(locale.value, { dateStyle: "medium", timeStyle: "short" }),
 );
 
-const isChartable = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+const isChartable = (value: unknown) =>
+  (typeof value === "number" || value instanceof Number) && Number.isFinite(Number(value));
 
-function chartField(key: string[]) {
+function chartField(key: string[], value: number) {
   if (!container.value) return;
-  showDrawer(LogAnalytics, { containers: [container.value], initialQuery: numericFieldQuery(key) }, "lg");
+  showDrawer(LogAnalytics, { containers: [container.value], initialQuery: numericFieldQuery(key, value) }, "lg");
 }
 
 const { useSortable } = await import("@vueuse/integrations/useSortable");
@@ -218,7 +219,7 @@ const { useSortable } = await import("@vueuse/integrations/useSortable");
 function downloadJSON() {
   let content = entry.rawMessage;
   try {
-    content = JSON.stringify(JSON.parse(content), null, 2);
+    content = JSON.stringify(parseLogJson(content), null, 2);
   } catch {
     // not valid JSON, download as is
   }
@@ -247,7 +248,7 @@ function toggleField(key: string[]) {
 const fields = computed({
   get() {
     const fieldsWithValue: { key: string[]; value: any; enabled: boolean }[] = [];
-    const rawFields = JSON.parse(entry.rawMessage);
+    const rawFields = parseLogJson(entry.rawMessage);
     const allFields = flattenJSONToMap(rawFields);
     if (visibleKeys.value.size === 0) {
       for (const [key, value] of allFields) {

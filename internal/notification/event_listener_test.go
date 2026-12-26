@@ -142,6 +142,58 @@ func (u *updateHostClient) FindContainer(_ context.Context, id string, _ contain
 	return u.c, nil
 }
 
+// removedContainerClient has already dropped the container its event is about.
+type removedContainerClient struct {
+	updateHostClient
+	event container.ContainerEvent
+}
+
+func (r *removedContainerClient) SubscribeEvents(_ context.Context, events chan<- container.ContainerEvent) {
+	events <- r.event
+}
+
+func TestDestroyEventIsRaisedForARemovedContainer(t *testing.T) {
+	web := &container.Container{ID: "aaaaaaaaaaaa", Name: "web", Host: "local"}
+	other := &removedContainerClient{host: "other", event: container.ContainerEvent{Name: "create"}}
+	local := &removedContainerClient{
+		host:  "local",
+		event: container.ContainerEvent{Name: "destroy", ActorID: web.ID, Host: "local", Container: web},
+	}
+
+	l := NewContainerEventListener(t.Context(), []container.ClientService{other, local})
+	l.Start()
+	defer l.Stop()
+
+	select {
+	case entry := <-l.Channel():
+		assert.Equal(t, "destroy", entry.Event.Name)
+		assert.Equal(t, "web", entry.Container.Name)
+		assert.Equal(t, "local", entry.Host.ID)
+	case <-time.After(time.Second):
+		t.Fatal("no destroy event")
+	}
+}
+
+// A destroy without its container is one the store never had, or a second one for a
+// removal that was announced already. The cache can still know it from its die.
+func TestDestroyEventWithoutItsContainerIsDropped(t *testing.T) {
+	client := &removedContainerClient{
+		host:  "local",
+		event: container.ContainerEvent{Name: "destroy", ActorID: "aaaaaaaaaaaa", Host: "local"},
+	}
+
+	l := NewContainerEventListener(t.Context(), []container.ClientService{client})
+	l.cache.Store("aaaaaaaaaaaa", containerInfo{container: container.Container{ID: "aaaaaaaaaaaa"}, host: container.Host{ID: "local"}})
+	l.Start()
+	defer l.Stop()
+
+	select {
+	case entry := <-l.Channel():
+		t.Fatalf("unexpected event %+v", entry.Event)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
 func TestUpdateRecordRaisesUpdateEvent(t *testing.T) {
 	records := container.NewUpdateRecords()
 	other := &updateHostClient{host: "local", c: container.Container{ID: "aaaaaaaaaaaa"}}
@@ -221,4 +273,24 @@ func TestUpdateEventMatchesStarterRule(t *testing.T) {
 
 	event := updateEvent(container.UpdateRecord{Source: container.UpdateSourceDozzle})
 	assert.True(t, sub.MatchesEvent(types.NotificationEvent{Name: event.Name, Attributes: event.ActorAttributes}))
+}
+
+type eventsClient struct {
+	container.ClientService
+	ctx context.Context
+}
+
+func (c *eventsClient) SubscribeEvents(ctx context.Context, _ chan<- container.ContainerEvent) {
+	c.ctx = ctx
+}
+
+// An enabled event alert must not keep every container's stats streaming.
+func TestEventListenerDoesNotStartStats(t *testing.T) {
+	client := &eventsClient{}
+	l := NewContainerEventListener(t.Context(), []container.ClientService{client})
+	l.Start()
+	defer l.Stop()
+
+	require.NotNil(t, client.ctx)
+	assert.False(t, container.StatsWanted(client.ctx))
 }

@@ -79,7 +79,7 @@ func TestLoadInvalidYAMLFails(t *testing.T) {
 // Update writes every field so Load reads back exactly what was set.
 func TestUpdateRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dozzle.yml")
-	provider, enabled, mode, at, which := "simple", true, AutoUpdateWeekly, "23:15", "all"
+	provider, enabled, mode, at, which, delay := "simple", true, AutoUpdateWeekly, "23:15", "all", 3
 	started := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
 	want := File{
 		AuthProvider:         &provider,
@@ -88,6 +88,7 @@ func TestUpdateRoundTrip(t *testing.T) {
 		AutoUpdate:           &mode,
 		AutoUpdateTime:       &at,
 		UpdateContainers:     &which,
+		AutoUpdateDelay:      &delay,
 		RemoteAgents:         []string{"a:7007"},
 		PrivateAgents:        []string{"a:7007"},
 		SetupWindowStartedAt: &started,
@@ -105,4 +106,18 @@ func TestUpdateRoundTrip(t *testing.T) {
 	assert.Nil(t, got.RemoteAgents)
 	assert.Equal(t, want.PrivateAgents, got.PrivateAgents)
 	assert.Equal(t, provider, *got.AuthProvider)
+}
+
+// Saving another setting rewrites the file. A misspelled kind must survive that, or the
+// clean up would stay off with nothing left to show why.
+func TestUpdateKeepsUnknownAutoPruneKind(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dozzle.yml")
+	require.NoError(t, os.WriteFile(path, []byte("autoPruneKinds: {container: false}\n"), 0o644))
+	require.NoError(t, Update(path, func(f *File) { f.RemoteAgents = append(f.RemoteAgents, "nas:7007") }))
+
+	file, err := Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"nas:7007"}, file.RemoteAgents)
+	assert.Equal(t, map[string]any{"container": false}, file.AutoPruneKinds.Unknown)
+	assert.False(t, file.ScheduledAutoPruneKinds().Any(), "nothing is deleted until it is fixed")
 }

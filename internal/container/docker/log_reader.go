@@ -5,14 +5,15 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/amir20/dozzle/internal/container"
+	"github.com/moby/moby/api/pkg/stdcopy"
 )
-
-var ErrBadHeader = errors.New("bad header")
 
 type StdType int
 
@@ -25,6 +26,21 @@ type LogReader struct {
 	reader *bufio.Reader
 	tty    bool
 	pool   *sync.Pool
+	// reopen returns the stream to go on with after this one ended, given the time of
+	// the last whole line, or nil when the log is over. Nil never reopens.
+	reopen func(last time.Time) io.Reader
+	// after drops lines up to and including this time in a reopened stream, because
+	// the daemon's since includes the line written at that time.
+	after time.Time
+	// last is when the newest whole line was written.
+	last time.Time
+	// partial is the start of a line per stream (stdout, stderr). Docker splits a
+	// long line into frames, and frames of the other stream can come in between.
+	partial [2]string
+	// daemonError is whether the last frame was an error of the daemon, not a log.
+	daemonError bool
+	// err is why the log ended, kept until every partial line is returned.
+	err error
 }
 
 func NewLogReader(r io.Reader, tty bool) *LogReader {
@@ -40,44 +56,126 @@ func NewLogReader(r io.Reader, tty bool) *LogReader {
 }
 
 func (d *LogReader) Read() (string, container.StdType, error) {
-	message, stdType, err := d.readEvent()
-
-	var std container.StdType
-	switch stdType {
-	case stdout:
-		std = container.STDOUT
-	case stderr:
-		std = container.STDERR
+	if d.err != nil {
+		return d.takePartial()
 	}
-
-	// A final line without a trailing newline (e.g. a container's last write
-	// before exiting) arrives together with EOF. Return the partial message
-	// with the error instead of dropping it; the event generator emits the
-	// message before handling the error.
-	if err != nil {
-		return container.TruncateLogLine(message), std, err
-	}
-
-	for !strings.HasSuffix(message, "\n") {
-		tail, _, err := d.readEvent()
+	for {
+		message, std, err := d.readLine()
 		if err != nil {
-			return container.TruncateLogLine(message), std, err
+			if d.reopen != nil {
+				if next := d.reopen(d.last); next != nil {
+					// A line cut short by the drop comes again, whole, unless the other
+					// stream wrote a whole line after it started.
+					d.reader, d.after, d.partial = bufio.NewReader(next), d.last, [2]string{}
+					continue
+				}
+			}
+			d.err = err
+			return d.takePartial()
 		}
+		stamp, _, _ := strings.Cut(message, " ")
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		// Without a time it is an error from the daemon, not a line of the log.
+		if !d.after.IsZero() && (err != nil || !at.After(d.after)) {
+			continue
+		}
+		if err == nil {
+			d.after = time.Time{}
+			// A long line can end after a newer line of the other stream.
+			if at.After(d.last) {
+				d.last = at
+			}
+		}
+		return message, std, nil
+	}
+}
 
-		_, after, _ := strings.Cut(tail, " ")
-		// Past the cap, stop growing but keep draining frames to the newline,
-		// so the next Read still starts at the beginning of a line.
-		if len(message) < container.MaxLogLineBytes {
-			message += after
-		} else if strings.HasSuffix(after, "\n") {
-			message += "\n"
+// readLine returns the next whole line of either stream. On an error, what was
+// read of a line stays in partial.
+func (d *LogReader) readLine() (string, container.StdType, error) {
+	for {
+		message, stream, err := d.readEvent()
+		if partial := d.partial[stream]; partial != "" && message != "" {
+			_, after, _ := strings.Cut(message, " ") // every frame repeats the time
+			// Past the cap, stop growing but keep draining frames to the newline,
+			// so the next line still starts at its beginning.
+			if len(partial) >= container.MaxLogLineBytes {
+				after = after[len(strings.TrimSuffix(after, "\n")):]
+			}
+			message = partial + after
 		}
-		if strings.HasSuffix(after, "\n") {
-			break
+		if err == nil && strings.HasSuffix(message, "\n") {
+			d.partial[stream] = ""
+			return container.TruncateLogLine(message), stdTypes[stream], nil
+		}
+		if message != "" {
+			d.partial[stream] = message
+		}
+		if err != nil {
+			return "", stdTypes[stream], err
 		}
 	}
+}
 
-	return container.TruncateLogLine(message), std, nil
+var stdTypes = [2]container.StdType{stdout: container.STDOUT, stderr: container.STDERR}
+
+// takePartial returns the lines that had no newline when the log ended, such as a
+// container's last write before exiting. The last one comes with the error: the
+// event generator emits the message before handling it.
+func (d *LogReader) takePartial() (string, container.StdType, error) {
+	for stream, message := range d.partial {
+		if message == "" {
+			continue
+		}
+		d.partial[stream] = ""
+		if d.partial != [2]string{} {
+			return container.TruncateLogLine(message), stdTypes[stream], nil
+		}
+		return container.TruncateLogLine(message), stdTypes[stream], d.err
+	}
+	return "", container.STDOUT, d.err
+}
+
+// copyLines writes the log to w as it is, without the frames: every line whole and
+// with one timestamp. Read clips a line at container.MaxLogLineBytes. This keeps all
+// of it, and only past that size can the other stream still end up inside a line.
+func (d *LogReader) copyLines(w io.Writer) error {
+	out := bufio.NewWriterSize(w, 32*1024)
+	var open [2]string // the time of each stream's unfinished line
+	for {
+		message, stream, err := d.readEvent()
+		if d.daemonError {
+			message, err = "", fmt.Errorf("error from daemon in stream: %s", message)
+		}
+		if message != "" {
+			// Every frame of a line repeats its time. Another time is a new line, after
+			// a container that exited without a newline was started again.
+			stamp, rest, _ := strings.Cut(message, " ")
+			if stamp == open[stream] {
+				message = rest
+			}
+			open[stream] = stamp
+			if strings.HasSuffix(message, "\n") {
+				open[stream] = ""
+			}
+			message = d.partial[stream] + message
+			d.partial[stream] = ""
+			if open[stream] != "" && len(message) < container.MaxLogLineBytes {
+				d.partial[stream] = message
+			} else if _, err := out.WriteString(message); err != nil {
+				return err
+			}
+		}
+		if err != nil {
+			for _, partial := range d.partial {
+				out.WriteString(partial) // Flush returns the error
+			}
+			if err == io.EOF {
+				err = nil
+			}
+			return errors.Join(err, out.Flush())
+		}
+	}
 }
 
 func (d *LogReader) readEvent() (string, StdType, error) {
@@ -92,15 +190,12 @@ func (d *LogReader) readEvent() (string, StdType, error) {
 		message, err := container.ReadLogLine(d.reader)
 		return message, streamType, err
 	} else {
-		n, err := io.ReadFull(d.reader, header)
+		_, err := io.ReadFull(d.reader, header)
 		if err != nil {
 			return "", streamType, err
 		}
-		if n != 8 {
-			message, _ := d.reader.ReadString('\n')
-			return message, streamType, ErrBadHeader
-		}
 
+		d.daemonError = header[0] == byte(stdcopy.Systemerr)
 		switch header[0] {
 		case 1:
 			streamType = stdout

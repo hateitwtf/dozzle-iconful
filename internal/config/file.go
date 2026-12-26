@@ -14,7 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/amir20/dozzle/internal/container"
 	"github.com/amir20/dozzle/internal/utils"
+	"github.com/rs/zerolog/log"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -36,12 +38,18 @@ type File struct {
 	// Dozzle: off, labelled or all. Absent is labelled. There is no flag or
 	// env var for it. Read at every run.
 	UpdateContainers *string `yaml:"updateContainers,omitempty"`
+	// AutoUpdateDelay is how many days a newer image waits before the schedule
+	// installs it. Absent is 0. Read at every run.
+	AutoUpdateDelay *int `yaml:"autoUpdateDelay,omitempty"`
 	// AutoPrune is off, daily or weekly, like AutoUpdate, and read at every
-	// tick the same way. It deletes unused images, stopped containers and build
-	// cache on every host, never volumes. --auto-cleanup wins over it.
+	// tick the same way. Which kinds run is in AutoPruneKinds. --auto-cleanup
+	// wins over the schedule fields.
 	AutoPrune *string `yaml:"autoPrune,omitempty"`
 	// AutoPruneTime is "HH:MM" in the server's local time.
 	AutoPruneTime *string `yaml:"autoPruneTime,omitempty"`
+	// AutoPruneKinds picks what a scheduled clean up deletes on every host.
+	// Volumes are never scheduled; the other kinds are on unless set to false.
+	AutoPruneKinds *AutoPruneKinds `yaml:"autoPruneKinds,omitempty"`
 	// RemoteAgents are agents added from the UI, in DOZZLE_REMOTE_AGENT's
 	// endpoint form. Unlike the settings above they add to the flag or env var
 	// instead of losing to it, and they connect live, so adding or removing one
@@ -66,7 +74,45 @@ const (
 	// DefaultAutoPruneTime is an hour after the update, so a clean up never
 	// races a pull and deletes the images the update just replaced.
 	DefaultAutoPruneTime = "04:00"
+	// MaxAutoUpdateDelay is the longest AutoUpdateDelay, in days.
+	MaxAutoUpdateDelay = 30
 )
+
+var defaultAutoPruneKinds = container.PruneOptions{Images: true, Containers: true, BuildCache: true}
+
+// AutoPruneKinds is container.PruneOptions with a kind left out of dozzle.yml
+// read as its default, so turning one off does not turn off the rest.
+type AutoPruneKinds struct {
+	container.PruneOptions `yaml:",inline"`
+	// Unknown holds names that are no kind, so that saving another setting keeps them.
+	Unknown map[string]any `yaml:",inline"`
+}
+
+func (k *AutoPruneKinds) UnmarshalYAML(node *yaml.Node) error {
+	type plain AutoPruneKinds // without this method
+	kinds := plain{PruneOptions: defaultAutoPruneKinds}
+	if err := node.Decode(&kinds); err != nil {
+		return err
+	}
+	*k = AutoPruneKinds(kinds)
+	return nil
+}
+
+// ScheduledAutoPruneKinds is what a scheduled clean up deletes, or the default.
+// Volumes are never part of a schedule. With a name it does not know it is nothing: a
+// typo like "container: false" would delete what it was meant to keep.
+func (f File) ScheduledAutoPruneKinds() container.PruneOptions {
+	opts := defaultAutoPruneKinds
+	if f.AutoPruneKinds != nil {
+		if len(f.AutoPruneKinds.Unknown) > 0 {
+			log.Warn().Interface("unknown", f.AutoPruneKinds.Unknown).Msg("unknown name in autoPruneKinds in dozzle.yml, the scheduled clean up deletes nothing until it is fixed")
+			return container.PruneOptions{}
+		}
+		opts = f.AutoPruneKinds.PruneOptions
+	}
+	opts.Volumes = false
+	return opts
+}
 
 var autoUpdateTimePattern = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
 
@@ -78,6 +124,11 @@ func ValidAutoUpdateMode(mode string) bool {
 // ValidAutoUpdateTime reports whether t is a 24h "HH:MM".
 func ValidAutoUpdateTime(t string) bool {
 	return autoUpdateTimePattern.MatchString(t)
+}
+
+// ValidAutoUpdateDelay reports whether days is a delay the schedule accepts.
+func ValidAutoUpdateDelay(days int) bool {
+	return days >= 0 && days <= MaxAutoUpdateDelay
 }
 
 var mu sync.Mutex

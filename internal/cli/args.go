@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/alexflint/go-arg"
+	"github.com/amir20/dozzle/internal/container"
 	"github.com/amir20/dozzle/internal/imagecheck"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -48,7 +50,8 @@ type Args struct {
 	ShellAllowedHosts      []string            `arg:"--shell-allowed-hosts,env:DOZZLE_SHELL_ALLOWED_HOSTS" help:"with no auth, also allows the shell on these hostnames, separated by commas. A leading dot allows any name ending in it, such as .example.com. Only list names you control."`
 	AutoUpdate             string              `arg:"--auto-update,env:DOZZLE_AUTO_UPDATE" default:"" help:"updates Dozzle, and the containers set to update automatically, on a schedule: off, daily or weekly (Sunday). Requires --enable-actions."`
 	AutoUpdateTime         string              `arg:"--auto-update-time,env:DOZZLE_AUTO_UPDATE_TIME" default:"" help:"sets the HH:MM, in server local time, that --auto-update runs at. Defaults to 03:00."`
-	AutoCleanup            string              `arg:"--auto-cleanup,env:DOZZLE_AUTO_CLEANUP" default:"" help:"deletes unused images, stopped containers and build cache on every host on a schedule: off, daily or weekly (Sunday). Never volumes. Requires --enable-actions."`
+	AutoUpdateDelay        int                 `arg:"--auto-update-delay,env:DOZZLE_AUTO_UPDATE_DELAY" default:"0" help:"sets how many days a newer image waits before --auto-update installs it, from 0 to 30. The Update button never waits."`
+	AutoCleanup            string              `arg:"--auto-cleanup,env:DOZZLE_AUTO_CLEANUP" default:"" help:"deletes unused images, stopped containers and build cache on every host on a schedule: off, daily or weekly (Sunday). Never volumes. autoPruneKinds in dozzle.yml turns a kind off. Requires --enable-actions."`
 	AutoCleanupTime        string              `arg:"--auto-cleanup-time,env:DOZZLE_AUTO_CLEANUP_TIME" default:"" help:"sets the HH:MM, in server local time, that --auto-cleanup runs at. Defaults to 04:00."`
 	UpdateContainers       string              `arg:"--update-containers,env:DOZZLE_UPDATE_CONTAINERS" default:"" help:"sets which containers --auto-update updates besides Dozzle: off (Dozzle only), labelled (dev.dozzle.update=auto) or all (everything not labelled dev.dozzle.update=off). Defaults to labelled."`
 	EnableMCP              bool                `arg:"--enable-mcp,env:DOZZLE_ENABLE_MCP" default:"false" help:"enables the MCP (Model Context Protocol) endpoint for LLM integration."`
@@ -105,6 +108,15 @@ func ParseArgs() (Args, any) {
 	}
 	ConfigureLogger(args.Level)
 
+	// The base is a chi routing pattern and a prefix other URLs are built by
+	// concatenation, so it has to be normalized before either the server or
+	// the healthcheck subcommand reads it.
+	base, err := normalizeBase(args.Base)
+	if err != nil {
+		parser.Fail(err.Error())
+	}
+	args.Base = base
+
 	// Before dozzle.yml, whose agents are matched against these and appended.
 	for i, value := range args.RemoteAgent {
 		args.RemoteAgent[i] = strings.TrimSpace(value)
@@ -115,17 +127,11 @@ func ParseArgs() (Args, any) {
 		loadConfigFile(&args)
 	}
 
-	args.Filter = make(map[string][]string)
-
-	for _, filter := range args.FilterStrings {
-		pos := strings.Index(filter, "=")
-		if pos == -1 {
-			parser.Fail("each filter should be of the form key=value")
-		}
-		key := filter[:pos]
-		val := filter[pos+1:]
-		args.Filter[key] = append(args.Filter[key], val)
+	filter, err := container.ParseFilterEntries(args.FilterStrings)
+	if err != nil {
+		parser.Fail(err.Error())
 	}
+	args.Filter = filter
 
 	for i, value := range args.RemoteHost {
 		args.RemoteHost[i] = strings.TrimSpace(value)
@@ -170,6 +176,25 @@ func ParseArgs() (Args, any) {
 	}
 
 	return args, parser.Subcommand()
+}
+
+// normalizeBase canonicalizes --base/DOZZLE_BASE to "/" or a path with a
+// leading slash and no trailing one. The spellings it accepts are the ones a
+// compose file produces: "foobar" without the slash, "/foobar/" with a
+// trailing one, and "" when DOZZLE_BASE is interpolated from a variable that
+// is not set, which overrides the "/" default. Unnormalized, the first and
+// last panic in chi ("routing pattern must begin with '/'") after Dozzle has
+// already connected to Docker, and a trailing slash double-slashes every URL
+// built as base + "/...", the healthcheck's included.
+func normalizeBase(base string) (string, error) {
+	base = strings.TrimSpace(base)
+	if strings.ContainsAny(base, " \t\r\n?#") {
+		return "", fmt.Errorf("invalid base %q (expected a path like /foobar)", base)
+	}
+	if base == "" {
+		return "/", nil
+	}
+	return path.Clean("/" + base), nil
 }
 
 // validateServer checks the settings only the server reads, so a bad one stops

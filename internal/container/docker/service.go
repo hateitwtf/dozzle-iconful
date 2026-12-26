@@ -36,6 +36,7 @@ type UpdateClient interface {
 	NetworkDependents(ctx context.Context, id string, name string) ([]string, error)
 	container.ServiceUpdater
 	ContainerLogsTail(ctx context.Context, id string, lines int) (io.ReadCloser, error)
+	FollowLogs(ctx context.Context, id string, since time.Time, stdType container.StdType) (io.ReadCloser, error)
 	// SwapAPI is the engine client UpdateContainer swaps containers, and
 	// cleans up images, with.
 	SwapAPI() swap.API
@@ -119,17 +120,17 @@ func (d *Service) RawLogs(ctx context.Context, container container.Container, fr
 	in, out := io.Pipe()
 
 	go func() {
+		var err error
 		if container.Tty {
-			if _, err := io.Copy(out, reader); err != nil {
-				log.Error().Err(err).Msgf("error copying logs for container %s", container.ID)
-			}
+			_, err = io.Copy(out, reader)
 		} else {
-			if _, err := stdcopy.StdCopy(out, out, reader); err != nil {
-				log.Error().Err(err).Msgf("error copying logs for container %s", container.ID)
-			}
+			err = NewLogReader(reader, false).copyLines(out)
 		}
-
-		out.Close()
+		if err != nil {
+			log.Error().Err(err).Msgf("error copying logs for container %s", container.ID)
+		}
+		// The reader sees the error, so a log cut short does not pass for a whole one.
+		out.CloseWithError(err)
 	}()
 
 	return in, nil
@@ -143,7 +144,7 @@ func (d *Service) LogsBetweenDates(ctx context.Context, c container.Container, f
 	}
 
 	dockerReader := NewLogReader(reader, c.Tty)
-	g := logparse.NewEventGenerator(ctx, dockerReader, c)
+	g := logparse.NewEventGeneratorSince(ctx, dockerReader, c, from)
 	return g.Events, nil
 }
 
@@ -153,31 +154,49 @@ func (d *Service) LogHistogram(ctx context.Context, c container.Container, from 
 		if err != nil {
 			return nil, nil, err
 		}
-		return skipBadHeaders{NewLogReader(reader, c.Tty)}, reader, nil
+		return NewLogReader(reader, c.Tty), reader, nil
 	})
 }
 
-// skipBadHeaders reads past a frame whose header is malformed, as the event
-// generator does, instead of ending the count there.
-type skipBadHeaders struct{ *LogReader }
+// reopenWait is a variable so tests can shorten it.
+var reopenWait = container.ReopenWait
 
-func (r skipBadHeaders) Read() (string, container.StdType, error) {
-	for {
-		line, std, err := r.LogReader.Read()
-		if err == ErrBadHeader {
-			continue
-		}
-		return line, std, err
-	}
-}
-
+// StreamLogs follows one run of a container. A follow can end while the container runs
+// on: a socket proxy cuts one that was quiet for some minutes, and a daemon restart with
+// live-restore ends them all. Nothing would announce the container again, so log alerts
+// stayed silent until its next restart. The stream is opened again from its last line.
 func (d *Service) StreamLogs(ctx context.Context, c container.Container, from time.Time, stdTypes container.StdType, events chan<- *container.LogEvent) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // closes the open stream
+
 	reader, err := d.client.ContainerLogs(ctx, c.ID, from, stdTypes)
 	if err != nil {
 		return err
 	}
 
+	reopener := container.LogReopener{
+		Container: c,
+		Wait:      reopenWait,
+		Stored:    func(ctx context.Context) (container.Container, error) { return d.store.FindContainer(ctx, c.ID, nil) },
+		Current:   func(ctx context.Context) (container.Container, error) { return d.client.FindContainer(ctx, c.ID) },
+		Open: func(ctx context.Context, last time.Time) (io.ReadCloser, error) {
+			if last.IsZero() {
+				last = from
+			}
+			return d.client.FollowLogs(ctx, c.ID, last, stdTypes)
+		},
+	}
+	reopener.Opened()
 	dockerReader := NewLogReader(reader, c.Tty)
+	dockerReader.reopen = func(last time.Time) io.Reader {
+		reader.Close()
+		next := reopener.Reopen(ctx, last)
+		if next == nil {
+			return nil // not a nil ReadCloser in a non-nil Reader
+		}
+		reader = next
+		return reader
+	}
 	g := logparse.NewEventGenerator(ctx, dockerReader, c)
 	for event := range g.Events {
 		select {
@@ -378,13 +397,14 @@ func (d *Service) UpdateContainer(ctx context.Context, c container.Container, pr
 	if err != nil {
 		if result.RolledBack {
 			undone := d.updateResult(ctx, inspectResp, oldImage, imageName, result.RestoredID, newImageID)
-			undone.RolledBack = true
+			undone.RolledBack, undone.OldStopped = true, result.OldStopped
 			progress(container.UpdateProgress{Status: container.UpdateRolledBack, Error: err.Error(), Result: &undone})
 			return false, fmt.Errorf("update rolled back: %w", err)
 		}
 		return fail(err)
 	}
 	done := d.updateResult(ctx, inspectResp, oldImage, imageName, result.NewID, newImageID)
+	done.OldStopped = result.OldStopped
 
 	if rejoinErr != nil {
 		progress(container.UpdateProgress{Status: container.UpdateError, Error: rejoinErr.Error(), Result: &done})

@@ -42,6 +42,11 @@ func Test_parsePrefixedJSON(t *testing.T) {
 			want:    `{"msg":"Alert","rule":"cpu"}`,
 		},
 		{
+			name:    "a level glued to a number is a message",
+			message: "error-404 {\"a\": 1}",
+			want:    `{"level":"error","msg":"error-404","a":1}`,
+		},
+		{
 			name:    "space separated prefix still yields a level",
 			message: "INFO request done {\"status\": 200}",
 			want:    `{"level":"info","msg":"INFO request done","status":200}`,
@@ -98,4 +103,10 @@ func TestCreateEventReplacesInvalidUTF8(t *testing.T) {
 		}
 	}
 	assert.Equal(t, "bad \uFFFD byte", createEvent("2026-09-13T22:28:56.412Z "+"bad \xff byte", container.STDOUT).Message)
+}
+
+func TestPrefixedJSON_TelegrafLevel(t *testing.T) {
+	event := createEvent(ts+`2026-10-02T15:04:12Z E! [outputs.http] received status code: 400. body: {"message":"bad"}`, container.STDERR)
+	assert.Equal(t, container.LogTypeComplex, event.Type)
+	assert.Equal(t, "error", guessLogLevel(event))
 }
